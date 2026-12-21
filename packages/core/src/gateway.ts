@@ -1,4 +1,7 @@
-import { authenticate } from "./auth";
+import { authenticate, syncConfigVersion } from "./auth";
+import { cacheBlocker, cachedResponse, cacheKey, type CacheKey, type SemanticCache } from "./cache";
+import { checkReply, findBlockedTopic, messageText, redactMessages, redactText, requestedSchema } from "./guardrails";
+import { renderTemplate, type PromptRef, type PromptRegistry } from "./prompts";
 import type { CircuitBreaker } from "./breaker";
 import { errorResponse, GatewayError } from "./errors";
 import { newId } from "./keys";
@@ -8,24 +11,28 @@ import type { TraceQueue } from "./queue";
 import { resolveRoute } from "./router";
 import { readSseData, sseEvent } from "./sse";
 import type { Store } from "./store";
-import type { Attempt, ChatRequest, Team, Trace, Usage } from "./types";
+import type { Attempt, ChatMessage, ChatRequest, GuardrailReport, Team, Trace, Usage } from "./types";
 
 // POST /v1/chat/completions: the hot path.
 //
 //   1. authenticate the key                          (auth.ts)
 //   2. rate limit + budget check, one Redis trip     (limits.ts)
-//   3. validate the body
-//   4. resolve the route to an ordered provider list (router.ts)
-//   5. for each provider:
+//   3. validate the body; render a registry prompt   (prompts.ts)
+//   4. guardrails: blocked topics -> 400, PII -> redacted (guardrails.ts)
+//   5. resolve the route to an ordered provider list (router.ts), A/B split
+//   6. semantic cache lookup; a hit returns here     (cache.ts)
+//   7. for each provider:
 //        - skip it if X-Tomato-Chaos names it (counted as a failure)
 //        - skip it if its circuit breaker is open   (breaker.ts)
 //        - call it; retry 429/5xx/timeouts with jittered backoff
 //        - still failing -> fall back to the next provider
-//   6. return JSON, or pipe the SSE stream through while counting usage
-//   7. AFTER the last byte (inside `defer`): add real usage to the budget,
-//      update the breakers, push the trace to the queue.
+//   8. JSON-schema check with one repair call (non-stream, when asked)
+//   9. return JSON, or pipe the SSE stream through while counting usage
+//  10. AFTER the last byte (inside `defer`): add real usage to the budget,
+//      update the breakers, store the answer in the cache, send the shadow
+//      copy, push the trace to the queue. None of this delays the caller.
 //
-// Coming next: guardrails (day 3), cache (day 4).
+// The hot path ends at step 9. Everything in step 10 runs after the response.
 
 export interface GatewayDeps {
   store: Store;
@@ -40,6 +47,11 @@ export interface GatewayDeps {
   /** Runs work after the response is sent (Vercel's waitUntil). */
   defer: (p: Promise<unknown>) => void;
   sleep?: (ms: number) => Promise<void>;
+  cache?: SemanticCache;
+  prompts?: PromptRegistry;
+  /** Extra after-response work, e.g. draining traces into Postgres. */
+  afterRequest?: () => Promise<unknown> | null;
+  random?: () => number;
 }
 
 // Only standard OpenAI fields are forwarded. Providers reject fields they do
@@ -47,8 +59,11 @@ export interface GatewayDeps {
 const FORWARDED_FIELDS = [
   "messages", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p",
   "max_tokens", "max_completion_tokens", "stop", "seed", "response_format",
-  "presence_penalty", "frequency_penalty", "n", "user",
+  "presence_penalty", "frequency_penalty", "n", "user", "reasoning_effort",
 ] as const;
+
+const PREVIEW_CHARS = 400;
+const preview = (s: string) => redactText(s.length > PREVIEW_CHARS ? s.slice(0, PREVIEW_CHARS) + "…" : s).text;
 
 type Outcome =
   | { kind: "ok"; res: Response; first?: IteratorResult<string>; it?: AsyncIterator<string> }
@@ -105,8 +120,12 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
   const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
 
   try {
-    const { key, team } = await authenticate(req, deps.store);
-    const limitHeaders = checkLimits(team, key.rpm, await deps.limits.check(key.id, team.id));
+    let { key, team } = await authenticate(req, deps.store);
+    const check = await deps.limits.check(key.id, team.id);
+    // An admin changed config since this instance last looked: caches were
+    // dropped, so read the key and team again to use the new settings now.
+    if (syncConfigVersion(check.configVersion)) ({ key, team } = await authenticate(req, deps.store));
+    const limitHeaders = checkLimits(team, key.rpm, check);
     baseHeaders = { ...baseHeaders, ...limitHeaders };
 
     let body: ChatRequest;
@@ -119,19 +138,40 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
       throw new GatewayError(400, "'messages' must be a non-empty array.", "invalid_request_error", "invalid_messages");
     }
 
-    const route = resolveRoute(String(body.model ?? "auto"), team, deps.providers);
+    const sessionId = req.headers.get("x-tomato-session")?.slice(0, 100) ?? null;
+    const guardrails: GuardrailReport = {};
+    const callerMessages = body.messages;
+
+    // Prompt registry: render the named prompt and put it first.
+    let promptRef: string | null = null;
+    if (body.prompt !== undefined) {
+      if (!deps.prompts) throw new GatewayError(400, "Prompt registry is not available.", "invalid_request_error", "prompts_unavailable");
+      const ref = body.prompt as PromptRef;
+      const pv = await deps.prompts.resolve(ref);
+      const system: ChatMessage = { role: "system", content: renderTemplate(pv.template, ref.variables ?? {}) };
+      body.messages = [system, ...body.messages];
+      promptRef = `${pv.promptId}@v${pv.version}`;
+      baseHeaders["x-tomato-prompt"] = promptRef;
+    }
+
+    // Routing, with the optional A/B split for "auto"-style traffic.
+    let route = resolveRoute(String(body.model ?? "auto"), team, deps.providers);
+    let abVariant: string | null = null;
+    if (team.ab && !route.pinned) {
+      const b = route.candidates.find((p) => p.name === team.ab!.provider);
+      abVariant = b && (deps.random ?? Math.random)() * 100 < team.ab.percent ? "B" : "A";
+      if (abVariant === "B") route = { ...route, candidates: [b!, ...route.candidates.filter((p) => p !== b)] };
+      baseHeaders["x-tomato-ab"] = abVariant;
+    }
     const chaos = parseChaos(req.headers.get("x-tomato-chaos"));
     const stream = body.stream === true;
     const clientWantsUsage = (body.stream_options as { include_usage?: boolean } | undefined)?.include_usage === true;
 
-    const upstreamBody: Record<string, unknown> = { stream };
-    for (const f of FORWARDED_FIELDS) if (body[f] !== undefined) upstreamBody[f] = body[f];
-    // Always ask for usage on streams: budgets need real token counts.
-    if (stream) upstreamBody.stream_options = { include_usage: true };
-
     const attempts: Attempt[] = [];
     const breakerEvents: { provider: string; ok: boolean; probe: boolean }[] = [];
     let providerMs = 0;
+    const lastUser = [...callerMessages].reverse().find((m) => m.role === "user");
+    const requestPreview = lastUser ? preview(messageText(lastUser)) : "";
 
     /** Everything that happens after the response: breakers, budget, trace. */
     const finish = async (fields: Partial<Trace>) => {
@@ -141,7 +181,8 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
         provider: null, model: null, attempts, fallback: false, stream, cache: "miss",
         promptTokens: 0, completionTokens: 0, usageSource: "none", costInrMicro: 0,
         latencyMs, providerMs: Math.round(providerMs), overheadMs: Math.max(0, Math.round(latencyMs - providerMs)),
-        ttftMs: null, status: 200, createdAt: new Date().toISOString(), ...fields,
+        ttftMs: null, status: 200, createdAt: new Date().toISOString(),
+        sessionId, abVariant, promptRef, guardrails, requestPreview, ...fields,
       };
       const results = await Promise.allSettled([
         ...breakerEvents.map((b) => deps.breaker.record(b.provider, b.ok, b.probe)),
@@ -149,14 +190,61 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
         deps.queue.push(t),
       ]);
       for (const r of results) if (r.status === "rejected") console.error("after-response work failed", r.reason);
+      await deps.afterRequest?.();
     };
 
+    // Guardrail 1: blocked topics (checked on what the caller wrote).
+    const blocked = findBlockedTopic(callerMessages, team.blockedTopics);
+    if (blocked) {
+      guardrails.blockedTopic = blocked;
+      deps.defer(finish({ status: 400, error: `blocked topic: ${blocked}` }));
+      throw new GatewayError(400, `This request mentions a topic your team has blocked ("${blocked}").`, "invalid_request_error", "content_blocked");
+    }
+    // Guardrail 2: PII never leaves the gateway.
+    const redacted = redactMessages(body.messages);
+    body.messages = redacted.messages;
+    if (Object.keys(redacted.counts).length) {
+      guardrails.pii = redacted.counts as Record<string, number>;
+      baseHeaders["x-tomato-pii-redacted"] = Object.entries(redacted.counts).map(([k, v]) => `${k}=${v}`).join(",");
+    }
+    const schema = stream ? null : requestedSchema(body.response_format);
+
+    // Semantic cache.
+    let cacheCtx: { key: CacheKey; embedding: number[] | null } | null = null;
+    const blocker = deps.cache ? cacheBlocker(body, team, req.headers.get("x-tomato-cache")) : "no cache";
+    if (deps.cache && !blocker) {
+      const key = cacheKey(body, promptRef);
+      try {
+        const { hit, embedding } = await deps.cache.lookup(team, key);
+        if (hit) {
+          const json = cachedResponse(hit, requestId);
+          const content = String(json.choices?.[0]?.message?.content ?? "");
+          deps.defer(finish({ cache: hit.kind, provider: "cache", model: json.model ?? null, responsePreview: preview(content) }));
+          return Response.json(json, {
+            headers: {
+              ...baseHeaders, "x-tomato-cache": hit.kind, "x-tomato-cache-similarity": hit.similarity.toFixed(3),
+              "x-tomato-provider": "cache", "x-tomato-overhead-ms": String(Math.round(performance.now() - t0)),
+            },
+          });
+        }
+        cacheCtx = { key, embedding };
+      } catch (e) {
+        console.error("cache lookup failed; continuing without cache", e); // the cache must never break a request
+      }
+    }
+    if (deps.cache) baseHeaders["x-tomato-cache"] = blocker ? "skip" : "miss";
+
+    const upstreamBody: Record<string, unknown> = { stream };
+    for (const f of FORWARDED_FIELDS) if (body[f] !== undefined) upstreamBody[f] = body[f];
+    // Always ask for usage on streams: budgets need real token counts.
+    if (stream) upstreamBody.stream_options = { include_usage: true };
+
     /** One call to one provider, with a timeout. For streams, waits for the first chunk. */
-    const callOnce = async (provider: Provider): Promise<Outcome> => {
+    const callOnce = async (provider: Provider, payload = upstreamBody): Promise<Outcome> => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs);
       try {
-        const res = await provider.chat(upstreamBody, ctrl.signal);
+        const res = await provider.chat(payload, ctrl.signal);
         if (!res.ok) {
           const text = (await res.text().catch(() => "")).slice(0, 300);
           const ra = Number(res.headers.get("retry-after"));
@@ -179,6 +267,36 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
       } finally {
         clearTimeout(timer);
       }
+    };
+
+    /**
+     * Shadow traffic (G3): after the caller has their answer, send the same
+     * request to the team's shadow provider and trace it as "<id>:shadow".
+     * The caller never sees it and it is not billed to the team's budget; the
+     * dashboard compares the two answers' latency, cost and text.
+     */
+    const shadowCall = async (name: string) => {
+      const p = deps.providers.find((x) => x.name === name && x.available);
+      if (!p) return;
+      const s0 = performance.now();
+      const out = await callOnce(p, { ...upstreamBody, stream: false });
+      const ms = Math.round(performance.now() - s0);
+      let fields: Partial<Trace> = { status: 502, error: out.kind === "ok" ? undefined : out.error };
+      if (out.kind === "ok") {
+        const j = (await out.res.json()) as any;
+        const u: Usage = j.usage ?? estimateUsage(body, j);
+        fields = {
+          status: 200, promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, usageSource: j.usage ? "provider" : "estimate",
+          costInrMicro: costInrMicro(p, u.prompt_tokens, u.completion_tokens, deps.usdToInr),
+          responsePreview: preview(String(j.choices?.[0]?.message?.content ?? "")),
+        };
+      }
+      await deps.queue.push({
+        requestId: `${requestId}:shadow`, teamId: team.id, keyId: key.id, route: route.route, policy: route.policy,
+        provider: p.name, model: p.model, attempts: [], fallback: false, stream: false, cache: "miss",
+        promptTokens: 0, completionTokens: 0, usageSource: "none", costInrMicro: 0, latencyMs: ms, providerMs: ms, overheadMs: 0,
+        ttftMs: null, status: 200, createdAt: new Date().toISOString(), shadow: true, sessionId, requestPreview, ...fields,
+      });
     };
 
     for (const [i, provider] of route.candidates.entries()) {
@@ -239,16 +357,58 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
         if (!stream) {
           providerMs += ms;
           attempts.push({ provider: provider.name, model: provider.model, status: "ok", httpStatus: 200, latencyMs: Math.round(ms) });
-          const json = (await out.res.json()) as { usage?: Usage; choices?: any[] };
+          let json = (await out.res.json()) as { usage?: Usage; choices?: any[]; [k: string]: unknown };
           for (const c of json.choices ?? []) delete c?.message?.reasoning; // non-standard field some models add
-          const usage = json.usage ?? estimateUsage(body, json);
-          deps.defer(finish({
-            provider: provider.name, model: provider.model, fallback,
-            promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens,
-            usageSource: json.usage ? "provider" : "estimate",
+          let usage = json.usage ?? estimateUsage(body, json);
+          let usageSource: Trace["usageSource"] = json.usage ? "provider" : "estimate";
+          const traceFields = () => ({
+            provider: provider.name, model: provider.model, fallback, promptTokens: usage.prompt_tokens,
+            completionTokens: usage.completion_tokens, usageSource,
             costInrMicro: costInrMicro(provider, usage.prompt_tokens, usage.completion_tokens, deps.usdToInr),
-          }));
-          return Response.json(json, { headers });
+            responsePreview: preview(String(json.choices?.[0]?.message?.content ?? JSON.stringify(json.choices?.[0]?.message?.tool_calls ?? ""))),
+          });
+
+          // Guardrail 3: JSON schema, with ONE repair attempt on the same provider.
+          if (schema) {
+            const reply = json.choices?.[0]?.message?.content as string | undefined;
+            const errors = checkReply(reply, schema);
+            guardrails.schema = "valid";
+            if (errors.length) {
+              const repairBody = {
+                ...upstreamBody,
+                messages: [
+                  ...(body.messages as ChatMessage[]),
+                  { role: "assistant", content: reply ?? "" },
+                  { role: "user", content: `Your reply did not match the required JSON schema:\n- ${errors.slice(0, 10).join("\n- ")}\nReply again with ONLY the corrected JSON.` },
+                ],
+              };
+              const rStart = performance.now();
+              const fixed = await callOnce(provider, repairBody);
+              providerMs += performance.now() - rStart;
+              let fixedErrors = errors;
+              if (fixed.kind === "ok") {
+                const fj = (await fixed.res.json()) as typeof json;
+                const fu = fj.usage ?? estimateUsage(body, fj);
+                usage = { prompt_tokens: usage.prompt_tokens + fu.prompt_tokens, completion_tokens: usage.completion_tokens + fu.completion_tokens, total_tokens: usage.total_tokens + fu.total_tokens };
+                if (!fj.usage) usageSource = "estimate";
+                fixedErrors = checkReply(fj.choices?.[0]?.message?.content, schema);
+                if (!fixedErrors.length) json = { ...fj, usage };
+              }
+              attempts.push({ provider: provider.name, model: provider.model, status: fixedErrors.length ? "error" : "ok", httpStatus: 200, error: "schema repair", latencyMs: Math.round(performance.now() - rStart) });
+              if (fixedErrors.length) {
+                guardrails.schema = "failed";
+                deps.defer(finish({ ...traceFields(), status: 502, error: `schema invalid after repair: ${fixedErrors[0]}` }));
+                return errorResponse(new GatewayError(502, `The model's reply did not match your JSON schema, even after one repair attempt: ${fixedErrors.slice(0, 3).join("; ")}`, "api_error", "schema_validation_failed"), headers);
+              }
+              guardrails.schema = "repaired";
+            }
+          }
+
+          const overhead = Math.max(0, Math.round(performance.now() - t0 - providerMs));
+          deps.defer(finish(traceFields()));
+          if (cacheCtx) deps.defer(deps.cache!.store(team, cacheCtx.key, json, cacheCtx.embedding).catch((e) => console.error("cache store failed", e)));
+          if (team.shadowProvider && team.shadowProvider !== provider.name) deps.defer(shadowCall(team.shadowProvider));
+          return Response.json(json, { headers: { ...headers, "x-tomato-overhead-ms": String(overhead) } });
         }
 
         const piped = pipeStream(out.first!, out.it!, clientWantsUsage);
@@ -265,11 +425,14 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
             costInrMicro: costInrMicro(provider, usage.prompt_tokens, usage.completion_tokens, deps.usdToInr),
             ttftMs: s.firstTokenAt === null ? null : Math.round(s.firstTokenAt - t0),
             error: s.error,
+            responsePreview: preview(s.text),
           });
           resolveDone();
         });
+        // Overhead before the first byte: everything except waiting on the provider.
+        const overhead = Math.max(0, Math.round(performance.now() - t0 - providerMs - ms));
         return new Response(piped.stream, {
-          headers: { ...headers, "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive" },
+          headers: { ...headers, "x-tomato-overhead-ms": String(overhead), "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive" },
         });
       }
     }
