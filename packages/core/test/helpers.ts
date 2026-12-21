@@ -1,3 +1,6 @@
+import type { AnthropicLike } from "../src/anthropic";
+import { CircuitBreaker, MemoryBreakerStore } from "../src/breaker";
+import { MemoryLimits } from "../src/limits";
 import { buildProviders, type FetchLike } from "../src/providers";
 import { MemoryTraceQueue } from "../src/queue";
 import { MemoryStore } from "../src/store";
@@ -34,23 +37,32 @@ export function sse(chunks: object[]) {
   return new Response(text, { headers: { "content-type": "text/event-stream" } });
 }
 
-export async function setup(handlers: Parameters<typeof fakeFetch>[0], body: object = {}) {
+export interface SetupOptions {
+  anthropic?: AnthropicLike;
+  maxRetries?: number;
+  now?: () => number;
+}
+
+export async function setup(handlers: Parameters<typeof fakeFetch>[0], body: object = {}, opts: SetupOptions = {}) {
   const store = new MemoryStore();
   const queue = new MemoryTraceQueue();
+  const limits = new MemoryLimits();
+  const breaker = new CircuitBreaker(new MemoryBreakerStore(), opts.now);
   const { f, calls } = fakeFetch(handlers);
   const deferred: Promise<unknown>[] = [];
   const deps: GatewayDeps = {
-    store, queue, providers: buildProviders(ENV, f), usdToInr: 85, timeoutMs: 1000,
+    store, queue, limits, breaker, providers: buildProviders(ENV, f, opts.anthropic), usdToInr: 85, timeoutMs: 1000,
+    maxRetries: opts.maxRetries ?? 1, backoffBaseMs: 1, sleep: async () => {},
     defer: (p) => void deferred.push(p),
   };
   const res = await handleEvalTeam(new Request("http://x/api/eval/team", { method: "POST", body: JSON.stringify(body) }), store, ENV);
   const { api_key } = (await res.json()) as { api_key: string };
-  const chat = (payload: object) =>
+  const chat = (payload: object, headers: Record<string, string> = {}) =>
     new Request("http://x/v1/chat/completions", {
       method: "POST",
-      headers: { authorization: `Bearer ${api_key}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${api_key}`, "content-type": "application/json", ...headers },
       body: JSON.stringify(payload),
     });
-  const flush = () => Promise.all(deferred);
-  return { deps, queue, calls, chat, apiKey: api_key, flush };
+  const flush = () => Promise.all(deferred.splice(0));
+  return { deps, queue, calls, chat, apiKey: api_key, flush, limits, breaker, store };
 }

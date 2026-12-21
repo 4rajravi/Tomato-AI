@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { clearAuthCache } from "../src/auth";
 import { handleChatCompletion } from "../src/gateway";
 import { handleEvalProviders, handleEvalTeam } from "../src/hooks";
+import { buildProviders } from "../src/providers";
 import { MemoryStore } from "../src/store";
 import { ENV, okJson, setup, sse } from "./helpers";
 
@@ -21,10 +22,12 @@ describe("test hooks", () => {
   });
   it("is hidden without the env flag", async () => {
     expect((await handleEvalTeam(new Request("http://x", { method: "POST" }), new MemoryStore(), {})).status).toBe(404);
-    expect(handleEvalProviders({}).status).toBe(404);
+    expect(handleEvalProviders({}, buildProviders(ENV)).status).toBe(404);
   });
-  it("lists the chaos provider names", async () => {
-    expect(await handleEvalProviders(ENV).json()).toEqual({ providers: ["groq", "gemini", "cerebras"] });
+  it("lists the configured provider names (the ones chaos can target)", async () => {
+    expect(await handleEvalProviders(ENV, buildProviders(ENV)).json()).toEqual({ providers: ["groq", "gemini", "cerebras"] });
+    const withClaude = buildProviders({ ...ENV, ANTHROPIC_API_KEY: "k", MOCK_PROVIDER_ENABLED: "true" });
+    expect(await handleEvalProviders(ENV, withClaude).json()).toEqual({ providers: ["groq", "gemini", "cerebras", "anthropic"] });
   });
 });
 
@@ -63,11 +66,14 @@ describe("chat completions", () => {
     expect(res.headers.get("x-tomato-provider")).toBe("gemini");
     expect(res.headers.get("x-tomato-fallback")).toBe("true");
     await flush();
-    expect(queue.items[0]!.attempts.map((a) => a.status)).toEqual(["error", "error", "ok"]);
+    // groq and cerebras are each tried twice (one retry), then gemini answers
+    expect(queue.items[0]!.attempts.map((a) => `${a.provider}:${a.status}`)).toEqual([
+      "groq:error", "groq:error", "cerebras:error", "cerebras:error", "gemini:ok",
+    ]);
   });
 
   it("returns 502 with an OpenAI-style error when every provider fails", async () => {
-    const { deps, chat } = await setup({});
+    const { deps, chat } = await setup({}, {}, { maxRetries: 0 });
     const res = await handleChatCompletion(chat({ model: "auto", messages: msgs }), deps);
     expect(res.status).toBe(502);
     expect(((await res.json()) as any).error.code).toBe("all_providers_failed");
