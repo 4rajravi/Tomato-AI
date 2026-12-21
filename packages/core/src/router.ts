@@ -16,6 +16,8 @@ export interface Route {
   route: string;
   policy: PolicyName;
   candidates: Provider[];
+  /** True when the caller chose a provider or policy by name (A/B splits leave these alone). */
+  pinned: boolean;
 }
 
 export function orderByPolicy(policy: PolicyName, providers: Provider[]): Provider[] {
@@ -36,19 +38,19 @@ export function resolveRoute(model: string, team: Team, providers: Provider[]): 
 
   if (name === "mock") {
     const mock = providers.find((p) => p.name === "mock");
-    if (mock) return { route: model, policy: team.defaultPolicy, candidates: [mock] };
+    if (mock) return { route: model, policy: team.defaultPolicy, candidates: [mock], pinned: true };
   }
 
   if ((POLICIES as string[]).includes(name)) {
     const policy = name as PolicyName;
-    return { route: model, policy, candidates: orderByPolicy(policy, real) };
+    return { route: model, policy, candidates: orderByPolicy(policy, real), pinned: true };
   }
 
   const pinnedName = name.split("/")[0];
   const pinned = real.find((p) => p.name === pinnedName);
   const ordered = orderByPolicy(team.defaultPolicy, real);
   if (pinned) {
-    return { route: model, policy: team.defaultPolicy, candidates: [pinned, ...ordered.filter((p) => p !== pinned)] };
+    return { route: model, policy: team.defaultPolicy, candidates: [pinned, ...ordered.filter((p) => p !== pinned)], pinned: true };
   }
-  return { route: model, policy: team.defaultPolicy, candidates: ordered };
+  return { route: model, policy: team.defaultPolicy, candidates: ordered, pinned: false };
 }

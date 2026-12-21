@@ -126,7 +126,21 @@ export function toMessagesRequest(body: Record<string, any>, model: string) {
     max_tokens: body.max_completion_tokens ?? body.max_tokens ?? 16000,
     messages,
   };
+  // response_format has no direct twin here, so the schema becomes an
+  // instruction; the gateway then validates the reply (guardrails.ts) and asks
+  // for one repair if it does not match.
+  const rf = body.response_format;
+  if (rf?.type === "json_schema") {
+    system.push(`Reply with only a JSON value that matches this JSON schema. No prose, no code fences.\n${JSON.stringify(rf.json_schema?.schema ?? {})}`);
+  } else if (rf?.type === "json_object") {
+    system.push("Reply with only a JSON object. No prose, no code fences.");
+  }
   if (system.length) req.system = system.join("\n\n");
+  // Thinking is always on for current Claude models; effort controls how much.
+  // "low" keeps gateway latency and cost down; callers can ask for more with
+  // the OpenAI field reasoning_effort ("low" | "medium" | "high").
+  const effort = ["low", "medium", "high"].includes(body.reasoning_effort) ? body.reasoning_effort : "low";
+  req.output_config = { effort };
   if (body.stop) req.stop_sequences = Array.isArray(body.stop) ? body.stop : [body.stop];
   if (Array.isArray(body.tools) && body.tools.length) {
     req.tools = body.tools

@@ -1,36 +1,50 @@
 import { Redis } from "@upstash/redis";
 import { CircuitBreaker, MemoryBreakerStore, RedisBreakerStore } from "./breaker";
+import { geminiEmbedder, hashEmbedder, memoryKv, redisKv, SemanticCache } from "./cache";
+import { neonDb, pgliteDb, type Db } from "./db";
+import { Evals } from "./evals";
 import { MemoryLimits, RedisLimits, type Limits } from "./limits";
 import { PgStore } from "./pg-store";
+import { PromptRegistry } from "./prompts";
 import { buildProviders, type Provider } from "./providers";
 import { MemoryTraceQueue, RedisTraceQueue, type TraceQueue } from "./queue";
-import { MemoryStore, type Store } from "./store";
+import { maybeDrain } from "./traces";
 
 // Builds the gateway's dependencies from environment variables, once per
-// server instance. Without DATABASE_URL / Redis vars it falls back to memory,
-// which is fine for local dev but NOT for Vercel (each instance has its own memory).
+// server instance.
+//   DATABASE_URL set  -> Neon Postgres.   Not set -> PGlite (in-process Postgres).
+//   Redis vars set    -> Upstash Redis.   Not set -> in-memory.
+// The fallbacks are for local development only: on Vercel each instance would
+// have its own copy, so limits, breakers and data would not be shared.
 
 type Env = Record<string, string | undefined>;
 
 export interface Runtime {
-  store: Store;
+  db: Db;
+  store: PgStore;
   queue: TraceQueue;
   limits: Limits;
   breaker: CircuitBreaker;
   providers: Provider[];
+  cache: SemanticCache;
+  prompts: PromptRegistry;
+  evals: Evals;
   usdToInr: number;
   timeoutMs: number;
   maxRetries: number;
   backoffBaseMs: number;
+  afterRequest: () => Promise<unknown> | null;
+  env: Env;
 }
 
-let cached: Runtime | null = null;
+// On globalThis so every Next.js route bundle in one process shares one runtime.
+const G = globalThis as unknown as { __tomatoRuntime?: Runtime };
 
 export function getRuntime(env: Env = process.env): Runtime {
-  if (cached) return cached;
+  if (G.__tomatoRuntime) return G.__tomatoRuntime;
 
   const databaseUrl = env.DATABASE_URL ?? env.POSTGRES_URL;
-  const store: Store = databaseUrl ? new PgStore(databaseUrl) : new MemoryStore();
+  const db = databaseUrl ? neonDb(databaseUrl) : pgliteDb();
 
   // Vercel's Upstash integration names the vars KV_REST_API_*; Upstash's own docs use UPSTASH_REDIS_REST_*.
   const redisUrl = env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL;
@@ -40,18 +54,30 @@ export function getRuntime(env: Env = process.env): Runtime {
   const limits: Limits = redis ? new RedisLimits(redis) : new MemoryLimits();
   const breaker = new CircuitBreaker(redis ? new RedisBreakerStore(redis) : new MemoryBreakerStore());
 
-  if (!databaseUrl || !redisUrl) console.warn("[tomato] DATABASE_URL or Redis not set: using in-memory storage (local dev only)");
+  if (!databaseUrl || !redisUrl) console.warn("[tomato] DATABASE_URL or Redis not set: using in-process storage (local dev only)");
 
-  cached = {
-    store,
+  const providers = buildProviders(env);
+  const usdToInr = Number(env.USD_TO_INR ?? 85);
+  // Real semantic embeddings when a Gemini key exists; otherwise the local hashing embedder.
+  const embedder = env.GEMINI_API_KEY && env.CACHE_EMBEDDER !== "hash" ? geminiEmbedder(env.GEMINI_API_KEY) : hashEmbedder;
+  const prompts = new PromptRegistry(db, () => limits.bumpConfigVersion());
+
+  G.__tomatoRuntime = {
+    db,
+    store: new PgStore(db),
     queue,
     limits,
     breaker,
-    providers: buildProviders(env),
-    usdToInr: Number(env.USD_TO_INR ?? 85),
+    providers,
+    cache: new SemanticCache(db, redis ? redisKv(redis) : memoryKv(), embedder),
+    prompts,
+    evals: new Evals(db, prompts, providers, usdToInr),
+    usdToInr,
     timeoutMs: Number(env.PROVIDER_TIMEOUT_MS ?? 20_000),
     maxRetries: Number(env.PROVIDER_MAX_RETRIES ?? 1),
     backoffBaseMs: Number(env.BACKOFF_BASE_MS ?? 250),
+    afterRequest: () => maybeDrain(queue, db),
+    env,
   };
-  return cached;
+  return G.__tomatoRuntime;
 }

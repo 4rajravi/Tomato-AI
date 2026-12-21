@@ -15,7 +15,7 @@ export interface ProviderInfo {
   usdPer1mIn: number;
   usdPer1mOut: number;
   quality: number; // 1-10, our own rough ranking for the "quality" policy
-  speedRank: number; // 1 = fastest; used by the "fastest" policy until we measure (day 2)
+  speedRank: number; // 1 = fastest; our own ranking, used by the "fastest" policy
 }
 
 export interface Provider extends ProviderInfo {

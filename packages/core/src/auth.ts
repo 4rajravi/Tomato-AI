@@ -7,7 +7,17 @@ import type { ApiKeyRecord, Team } from "./types";
 // asking the store. The cache keeps Postgres off the hot path for busy keys.
 
 const TTL_MS = 30_000;
-const cache = new Map<string, { value: { key: ApiKeyRecord; team: Team }; expires: number }>();
+
+// Kept on globalThis: Next.js can load this module once per route bundle in
+// the same process, and all copies must share one cache and one listener list.
+interface AuthState {
+  cache: Map<string, { value: { key: ApiKeyRecord; team: Team }; expires: number }>;
+  listeners: (() => void)[];
+  seen: number | null;
+}
+const G = globalThis as unknown as { __tomatoAuth?: AuthState };
+const state: AuthState = (G.__tomatoAuth ??= { cache: new Map(), listeners: [], seen: null });
+const cache = state.cache;
 
 export async function authenticate(req: Request, store: Store): Promise<{ key: ApiKeyRecord; team: Team }> {
   const header = req.headers.get("authorization") ?? "";
@@ -26,7 +36,30 @@ export async function authenticate(req: Request, store: Store): Promise<{ key: A
   return found;
 }
 
-/** For tests. */
+/** Drops cached keys/teams, so the next request reads fresh settings. */
 export function clearAuthCache() {
   cache.clear();
+}
+
+// ---- config version ---------------------------------------------------------
+// Admin changes (team settings, prompt promotion) bump a counter in Redis. The
+// gateway reads it in the same Redis round trip as the rate limit, and when it
+// moves, every in-memory cache on this instance is dropped. So a change takes
+// effect on the next request everywhere, with no deploy and no extra latency.
+
+export function onConfigChange(fn: () => void) {
+  state.listeners.push(fn);
+}
+
+/** Returns true when the version moved since the last call (caches were cleared). */
+export function syncConfigVersion(version: number): boolean {
+  if (state.seen === null) {
+    state.seen = version;
+    return false;
+  }
+  if (version === state.seen) return false;
+  state.seen = version;
+  cache.clear();
+  for (const fn of state.listeners) fn();
+  return true;
 }
