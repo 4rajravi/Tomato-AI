@@ -9,13 +9,10 @@ import { createKey, createTeam, login } from "@/app/admin/actions";
 export function LoginForm() {
   const [state, action, pending] = useActionState(login, null);
   return (
-    <form action={action} className="row">
-      <label>
-        Admin password
-        <input type="password" name="password" autoFocus required />
-      </label>
-      <button disabled={pending}>Log in</button>
-      {state?.error && <span className="pill bad">{state.error}</span>}
+    <form action={action} style={{ display: "grid", gap: 12, marginTop: 16 }}>
+      <input type="password" name="password" placeholder="Password" autoFocus required />
+      <button disabled={pending}>{pending ? "Checking…" : "Log in"}</button>
+      {state?.error && <span className="pill bad" style={{ justifySelf: "start" }}>{state.error}</span>}
     </form>
   );
 }
