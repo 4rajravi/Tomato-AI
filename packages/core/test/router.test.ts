@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+import { buildProviders } from "../src/providers";
+import { resolveRoute } from "../src/router";
+import type { Team } from "../src/types";
+import { ENV } from "./helpers";
+
+const team: Team = { id: "t", name: "t", budgetInrMicro: null, budgetTokens: null, blockedTopics: [], defaultPolicy: "cheapest" };
+const providers = buildProviders({ ...ENV, MOCK_PROVIDER_ENABLED: "true" });
+const names = (model: string, t = team) => resolveRoute(model, t, providers).candidates.map((p) => p.name);
+
+describe("router", () => {
+  it("orders by each policy", () => {
+    expect(names("cheapest")).toEqual(["groq", "cerebras", "gemini"]);
+    expect(names("fastest")).toEqual(["groq", "cerebras", "gemini"]);
+    expect(names("quality")).toEqual(["gemini", "cerebras", "groq"]);
+  });
+  it("sends unknown models, including auto, to the team's default policy", () => {
+    expect(names("auto", { ...team, defaultPolicy: "quality" })).toEqual(["gemini", "cerebras", "groq"]);
+    expect(names("gpt-4o", { ...team, defaultPolicy: "quality" })).toEqual(["gemini", "cerebras", "groq"]);
+  });
+  it("never picks the mock provider unless asked", () => {
+    expect(names("auto")).not.toContain("mock");
+    expect(names("mock")).toEqual(["mock"]);
+  });
+});
