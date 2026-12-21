@@ -46,11 +46,11 @@ export async function drainTraces(queue: TraceQueue, db: Db, maxBatches = 4): Pr
   return total;
 }
 
-let lastDrain = 0;
+const G = globalThis as unknown as { __tomatoLastDrain?: number };
 /** Called after each request: drains at most every 5 s per instance. */
 export function maybeDrain(queue: TraceQueue, db: Db, now = Date.now()): Promise<unknown> | null {
-  if (now - lastDrain < 5_000) return null;
-  lastDrain = now;
+  if (now - (G.__tomatoLastDrain ?? 0) < 5_000) return null;
+  G.__tomatoLastDrain = now;
   return drainTraces(queue, db, 1).catch((e) => console.error("trace drain failed", e));
 }
 
@@ -136,17 +136,25 @@ export async function byProvider(db: Db, hours = 24) {
   return rows.map((r) => ({ provider: r.provider as string, requests: Number(r.requests), errors: Number(r.errors), p50Ms: Math.round(Number(r.p50 ?? 0)), p95Ms: Math.round(Number(r.p95 ?? 0)), spendInr: Number(r.cost ?? 0) / 1e6 }));
 }
 
-/** Requests per 10-minute bucket, for the dashboard's chart. */
-export async function timeline(db: Db, hours = 24) {
+/** Requests per time bucket, for the dashboard's chart. Empty buckets are filled with zeros. */
+export async function timeline(db: Db, hours = 24, bucketSeconds = 1800) {
   const rows = await db.query(
-    `SELECT to_timestamp(floor(extract(epoch FROM created_at) / 600) * 600) AS bucket,
+    `SELECT to_timestamp(floor(extract(epoch FROM created_at) / $2) * $2) AS bucket,
             count(*) AS requests, count(*) FILTER (WHERE status >= 500) AS errors,
             percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95
        FROM traces WHERE created_at > now() - make_interval(hours => $1) AND NOT shadow
       GROUP BY 1 ORDER BY 1`,
-    [hours],
+    [hours, bucketSeconds],
   );
-  return rows.map((r) => ({ bucket: new Date(r.bucket).toISOString(), requests: Number(r.requests), errors: Number(r.errors), p95Ms: Math.round(Number(r.p95 ?? 0)) }));
+  const found = new Map(rows.map((r) => [new Date(r.bucket).getTime(), r]));
+  const step = bucketSeconds * 1000;
+  const end = Math.floor(Date.now() / step) * step;
+  const out = [];
+  for (let t = end - Math.ceil((hours * 3600_000) / step - 1) * step; t <= end; t += step) {
+    const r = found.get(t);
+    out.push({ bucket: new Date(t).toISOString(), requests: Number(r?.requests ?? 0), errors: Number(r?.errors ?? 0), p95Ms: Math.round(Number(r?.p95 ?? 0)) });
+  }
+  return out;
 }
 
 export interface TraceFilter {

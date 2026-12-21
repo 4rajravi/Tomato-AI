@@ -37,10 +37,11 @@ export interface Runtime {
   env: Env;
 }
 
-let cached: Runtime | null = null;
+// On globalThis so every Next.js route bundle in one process shares one runtime.
+const G = globalThis as unknown as { __tomatoRuntime?: Runtime };
 
 export function getRuntime(env: Env = process.env): Runtime {
-  if (cached) return cached;
+  if (G.__tomatoRuntime) return G.__tomatoRuntime;
 
   const databaseUrl = env.DATABASE_URL ?? env.POSTGRES_URL;
   const db = databaseUrl ? neonDb(databaseUrl) : pgliteDb();
@@ -61,7 +62,7 @@ export function getRuntime(env: Env = process.env): Runtime {
   const embedder = env.GEMINI_API_KEY && env.CACHE_EMBEDDER !== "hash" ? geminiEmbedder(env.GEMINI_API_KEY) : hashEmbedder;
   const prompts = new PromptRegistry(db, () => limits.bumpConfigVersion());
 
-  cached = {
+  G.__tomatoRuntime = {
     db,
     store: new PgStore(db),
     queue,
@@ -78,5 +79,5 @@ export function getRuntime(env: Env = process.env): Runtime {
     afterRequest: () => maybeDrain(queue, db),
     env,
   };
-  return cached;
+  return G.__tomatoRuntime;
 }

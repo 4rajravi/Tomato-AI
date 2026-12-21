@@ -7,7 +7,17 @@ import type { ApiKeyRecord, Team } from "./types";
 // asking the store. The cache keeps Postgres off the hot path for busy keys.
 
 const TTL_MS = 30_000;
-const cache = new Map<string, { value: { key: ApiKeyRecord; team: Team }; expires: number }>();
+
+// Kept on globalThis: Next.js can load this module once per route bundle in
+// the same process, and all copies must share one cache and one listener list.
+interface AuthState {
+  cache: Map<string, { value: { key: ApiKeyRecord; team: Team }; expires: number }>;
+  listeners: (() => void)[];
+  seen: number | null;
+}
+const G = globalThis as unknown as { __tomatoAuth?: AuthState };
+const state: AuthState = (G.__tomatoAuth ??= { cache: new Map(), listeners: [], seen: null });
+const cache = state.cache;
 
 export async function authenticate(req: Request, store: Store): Promise<{ key: ApiKeyRecord; team: Team }> {
   const header = req.headers.get("authorization") ?? "";
@@ -37,21 +47,19 @@ export function clearAuthCache() {
 // moves, every in-memory cache on this instance is dropped. So a change takes
 // effect on the next request everywhere, with no deploy and no extra latency.
 
-let seenVersion: number | null = null;
-const listeners: (() => void)[] = [clearAuthCache];
-
 export function onConfigChange(fn: () => void) {
-  listeners.push(fn);
+  state.listeners.push(fn);
 }
 
 /** Returns true when the version moved since the last call (caches were cleared). */
 export function syncConfigVersion(version: number): boolean {
-  if (seenVersion === null) {
-    seenVersion = version;
+  if (state.seen === null) {
+    state.seen = version;
     return false;
   }
-  if (version === seenVersion) return false;
-  seenVersion = version;
-  for (const fn of listeners) fn();
+  if (version === state.seen) return false;
+  state.seen = version;
+  cache.clear();
+  for (const fn of state.listeners) fn();
   return true;
 }
