@@ -69,7 +69,7 @@ export default function AgentPage() {
         A support agent with three tools (look up an order, check refund eligibility, issue a refund) over a mock orders table.
         Every model call goes through the gateway with the agent&apos;s own team key, so it gets routing, fallback, budgets, PII redaction and traces.
       </p>
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 3fr) minmax(0, 2fr)", gap: 16 }}>
+      <div className="split">
         <section>
           <div className="card" style={{ minHeight: 240 }}>
             {!turns.length && <p className="muted">Try one of these:</p>}
@@ -92,7 +92,7 @@ export default function AgentPage() {
             {busy && <p className="muted">Thinking…</p>}
             {error && <p className="pill bad">{error}</p>}
           </div>
-          <form onSubmit={(e) => { e.preventDefault(); void send(input); }} className="row">
+          <form onSubmit={(e) => { e.preventDefault(); void send(input); }} className="row" style={{ alignItems: "center" }}>
             <input type="text" value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask about a refund, e.g. ORD-1006" style={{ flex: 1 }} disabled={busy} />
             <button disabled={busy}>Send</button>
             <button type="button" className="secondary" onClick={reset}>Reset demo</button>
@@ -114,7 +114,7 @@ export default function AgentPage() {
         </section>
 
         <section>
-          <h2 style={{ marginTop: 0 }}>Gateway traces</h2>
+          <h2 style={{ marginTop: 12 }}>Gateway traces</h2>
           <p className="muted small">{session ? <>Session <code>{session}</code></> : "Traces appear after the first message."}</p>
           {traces.map((t) => (
             <div key={t.requestId} className="card small">
