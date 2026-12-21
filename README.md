@@ -6,7 +6,7 @@ caching, a prompt registry, evals and tracing.
 
 > Status: **day 1 of 5**. See [Feature status](#feature-status) for what works today.
 
-- Live gateway: _link added once deployed on Vercel_
+- Live gateway: https://gateway-nine-self.vercel.app
 - Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
 
 ## Quick start (any OpenAI SDK)

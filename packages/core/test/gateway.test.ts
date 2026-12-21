@@ -46,7 +46,7 @@ describe("chat completions", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("x-tomato-provider")).toBe("groq");
     expect(((await res.json()) as any).choices[0].message.content).toBe("hello");
-    expect(calls[0]!.body.model).toBe("llama-3.3-70b-versatile");
+    expect(calls[0]!.body.model).toBe("openai/gpt-oss-120b");
     await flush();
     expect(queue.items[0]).toMatchObject({ provider: "groq", promptTokens: 12, completionTokens: 5, usageSource: "provider", fallback: false });
     expect(queue.items[0]!.costInrMicro).toBeGreaterThan(0);
