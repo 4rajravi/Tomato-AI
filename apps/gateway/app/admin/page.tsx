@@ -47,7 +47,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         <Tile v={String(o.fallbacks)} l="fallbacks" />
       </div>
 
-      <h2>Requests over time <span className="muted small">({BUCKET_S[hours]! / 60}-minute buckets; red = had errors; hover for p95)</span></h2>
+      <h2>Requests over time <span className="muted small">({BUCKET_S[hours]! / 60}-minute buckets; amber = had errors; hover for p95)</span></h2>
       <div className="chart">
         {line.map((b) => (
           <div key={b.bucket} className={b.errors ? "err" : ""} style={{ height: `${(b.requests / max) * 100}%` }} title={`${new Date(b.bucket).toLocaleString()}: ${b.requests} requests, ${b.errors} errors, p95 ${b.p95Ms} ms`} />
