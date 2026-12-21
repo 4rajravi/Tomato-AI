@@ -1,0 +1,236 @@
+import Anthropic from "@anthropic-ai/sdk";
+import type { Provider, ProviderInfo } from "./providers";
+import { sseEvent } from "./sse";
+
+// Claude, behind the same OpenAI-shaped interface as every other provider.
+//
+// Claude's Messages API is not OpenAI's format, so this adapter translates:
+//   OpenAI request  -> Messages request   (system prompt, messages, tools)
+//   Messages reply  -> OpenAI reply       (text, tool_calls, finish_reason, usage)
+//   Messages stream -> OpenAI SSE chunks  (text deltas, tool-call deltas, usage)
+// The rest of the gateway never knows it is talking to Claude.
+//
+// Prices: US$ per 1M tokens from Anthropic's model table (cached 3 Nov 2026).
+
+const PRICES: Record<string, { in: number; out: number }> = {
+  "claude-opus-5-5": { in: 4, out: 20 },
+  "claude-sonnet-5-5": { in: 2, out: 10 },
+  "claude-haiku-5-5": { in: 0.1, out: 0.5 },
+};
+
+/** The slice of the SDK client we use; tests pass a fake. */
+type Create = (body: any, options?: { signal?: AbortSignal }) => Promise<any>;
+export interface AnthropicLike {
+  messages: { create: Create };
+  beta: { messages: { create: Create } };
+}
+
+// Models that support server-side refusal fallbacks: if Claude declines a
+// request on safety grounds, Anthropic re-runs it on a fallback model inside
+// the same call. Haiku has no server-side fallback.
+const FALLBACK_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5"];
+
+export function anthropicProvider(model: string, apiKey: string | undefined, client?: AnthropicLike): Provider {
+  const price = PRICES[model] ?? PRICES["claude-opus-5-5"]!;
+  const info: ProviderInfo = { name: "anthropic", model, usdPer1mIn: price.in, usdPer1mOut: price.out, quality: 10, speedRank: 4 };
+  // maxRetries 0: the gateway does its own retries and fallback.
+  const sdk: AnthropicLike | null = client ?? (apiKey ? (new Anthropic({ apiKey, maxRetries: 0 }) as unknown as AnthropicLike) : null);
+
+  return {
+    ...info,
+    available: Boolean(sdk),
+    async chat(body, signal) {
+      const req = toMessagesRequest(body, model);
+      const create: Create = FALLBACK_MODELS.includes(model)
+        ? (b, o) => sdk!.beta.messages.create({ ...b, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }, o)
+        : (b, o) => sdk!.messages.create(b, o);
+      try {
+        if (!body.stream) {
+          const msg = await create(req, { signal });
+          return Response.json(toChatCompletion(msg, model));
+        }
+        const events = await create({ ...req, stream: true }, { signal });
+        return new Response(toSseStream(events, model), { headers: { "content-type": "text/event-stream" } });
+      } catch (e) {
+        // Turn SDK errors back into HTTP responses so the gateway's
+        // fallback logic treats Claude exactly like the other providers.
+        if (e instanceof Anthropic.APIError && typeof e.status === "number") {
+          return new Response(JSON.stringify({ error: { message: e.message } }), {
+            status: e.status,
+            headers: { "content-type": "application/json", ...(e.headers?.get?.("retry-after") ? { "retry-after": e.headers.get("retry-after")! } : {}) },
+          });
+        }
+        throw e; // network error or abort: the gateway counts it as a failure
+      }
+    },
+  };
+}
+
+// ---------- request: OpenAI -> Messages ----------
+
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((p: any) => (p?.type === "text" ? p.text : "")).join("");
+  return "";
+}
+
+function userContent(content: unknown): any {
+  if (!Array.isArray(content)) return textOf(content);
+  return content.flatMap((p: any): any[] => {
+    if (p?.type === "text") return [{ type: "text", text: p.text }];
+    if (p?.type === "image_url" && typeof p.image_url?.url === "string" && p.image_url.url.startsWith("http")) {
+      return [{ type: "image", source: { type: "url", url: p.image_url.url } }];
+    }
+    return [];
+  });
+}
+
+export function toMessagesRequest(body: Record<string, any>, model: string) {
+  const system: string[] = [];
+  const messages: any[] = [];
+  const push = (role: "user" | "assistant", blocks: any[]) => {
+    const last = messages.at(-1);
+    // Merge consecutive same-role turns, e.g. several tool results in a row.
+    if (last && last.role === role) last.content.push(...blocks);
+    else messages.push({ role, content: blocks });
+  };
+
+  for (const m of body.messages ?? []) {
+    if (m.role === "system" || m.role === "developer") {
+      system.push(textOf(m.content));
+    } else if (m.role === "user") {
+      const c = userContent(m.content);
+      push("user", typeof c === "string" ? [{ type: "text", text: c }] : c);
+    } else if (m.role === "assistant") {
+      const blocks: any[] = [];
+      const text = textOf(m.content);
+      if (text) blocks.push({ type: "text", text });
+      for (const tc of m.tool_calls ?? []) {
+        let input: unknown = {};
+        try {
+          input = JSON.parse(tc.function?.arguments || "{}");
+        } catch {
+          input = {};
+        }
+        blocks.push({ type: "tool_use", id: tc.id, name: tc.function?.name, input });
+      }
+      if (blocks.length) push("assistant", blocks);
+    } else if (m.role === "tool") {
+      push("user", [{ type: "tool_result", tool_use_id: m.tool_call_id, content: textOf(m.content) }]);
+    }
+  }
+
+  const req: Record<string, any> = {
+    model,
+    // Generous by default: max_tokens is a ceiling, we only pay for tokens used.
+    max_tokens: body.max_completion_tokens ?? body.max_tokens ?? 16000,
+    messages,
+  };
+  if (system.length) req.system = system.join("\n\n");
+  if (body.stop) req.stop_sequences = Array.isArray(body.stop) ? body.stop : [body.stop];
+  if (Array.isArray(body.tools) && body.tools.length) {
+    req.tools = body.tools
+      .filter((t: any) => t?.type === "function" && t.function?.name)
+      .map((t: any) => ({
+        name: t.function.name,
+        description: t.function.description ?? "",
+        input_schema: t.function.parameters ?? { type: "object", properties: {} },
+      }));
+    // Current Claude models reject forced tool choice, so "required" and a
+    // named function become "auto"; "none" is passed through.
+    req.tool_choice = body.tool_choice === "none" ? { type: "none" } : { type: "auto" };
+    if (body.parallel_tool_calls === false && req.tool_choice.type === "auto") req.tool_choice.disable_parallel_tool_use = true;
+  }
+  // temperature / top_p are not sent: current Claude models reject them.
+  return req;
+}
+
+// ---------- response: Messages -> OpenAI ----------
+
+const FINISH: Record<string, string> = {
+  end_turn: "stop",
+  stop_sequence: "stop",
+  max_tokens: "length",
+  tool_use: "tool_calls",
+  refusal: "content_filter",
+  pause_turn: "stop",
+};
+
+function usageOf(u: any) {
+  const prompt = (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
+  const completion = u?.output_tokens ?? 0;
+  return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion };
+}
+
+export function toChatCompletion(msg: any, model: string) {
+  let text = "";
+  const toolCalls: any[] = [];
+  for (const b of msg.content ?? []) {
+    if (b.type === "text") text += b.text;
+    else if (b.type === "tool_use") toolCalls.push({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) } });
+    // thinking blocks are internal reasoning; not part of the OpenAI reply
+  }
+  const message: Record<string, unknown> = { role: "assistant", content: text || null };
+  if (toolCalls.length) message.tool_calls = toolCalls;
+  return {
+    id: `chatcmpl-${msg.id}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, message, finish_reason: FINISH[msg.stop_reason] ?? "stop" }],
+    usage: usageOf(msg.usage),
+  };
+}
+
+/** Claude stream events -> OpenAI chat.completion.chunk SSE, ending in usage + [DONE]. */
+export function toSseStream(events: AsyncIterable<any>, model: string): ReadableStream<Uint8Array> {
+  const enc = new TextEncoder();
+  const created = Math.floor(Date.now() / 1000);
+  let id = "chatcmpl-claude";
+  let inputUsage: any = {};
+  let outputTokens = 0;
+  let finish: string | null = null;
+  // Claude numbers every content block; OpenAI numbers only tool calls.
+  const toolIndex = new Map<number, number>();
+
+  return new ReadableStream<Uint8Array>({
+    async start(c) {
+      const send = (delta: object, finishReason: string | null = null) =>
+        c.enqueue(enc.encode(sseEvent({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finishReason }] })));
+      try {
+        for await (const ev of events) {
+          switch (ev.type) {
+            case "message_start":
+              id = `chatcmpl-${ev.message.id}`;
+              inputUsage = ev.message.usage ?? {};
+              send({ role: "assistant", content: "" });
+              break;
+            case "content_block_start":
+              if (ev.content_block.type === "tool_use") {
+                const i = toolIndex.size;
+                toolIndex.set(ev.index, i);
+                send({ tool_calls: [{ index: i, id: ev.content_block.id, type: "function", function: { name: ev.content_block.name, arguments: "" } }] });
+              }
+              break;
+            case "content_block_delta":
+              if (ev.delta.type === "text_delta") send({ content: ev.delta.text });
+              else if (ev.delta.type === "input_json_delta" && toolIndex.has(ev.index)) {
+                send({ tool_calls: [{ index: toolIndex.get(ev.index), function: { arguments: ev.delta.partial_json } }] });
+              }
+              break;
+            case "message_delta":
+              finish = FINISH[ev.delta?.stop_reason] ?? "stop";
+              outputTokens = ev.usage?.output_tokens ?? outputTokens;
+              break;
+          }
+        }
+        send({}, finish ?? "stop");
+        c.enqueue(enc.encode(sseEvent({ id, object: "chat.completion.chunk", created, model, choices: [], usage: usageOf({ ...inputUsage, output_tokens: outputTokens }) })));
+        c.enqueue(enc.encode(sseEvent("[DONE]")));
+        c.close();
+      } catch (e) {
+        c.error(e);
+      }
+    },
+  });
+}

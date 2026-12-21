@@ -1,3 +1,5 @@
+import { anthropicProvider, type AnthropicLike } from "./anthropic";
+
 // The LLM providers behind the gateway.
 //
 // Groq, Gemini and Cerebras all expose OpenAI-compatible chat endpoints, so one
@@ -26,10 +28,10 @@ export interface Provider extends ProviderInfo {
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 type Env = Record<string, string | undefined>;
 
-/** The real providers, in a fixed order. GET /api/eval/providers returns these names. */
-export const REAL_PROVIDER_NAMES = ["groq", "gemini", "cerebras"] as const;
+/** Every real provider the gateway knows. */
+export const REAL_PROVIDER_NAMES = ["groq", "gemini", "cerebras", "anthropic"] as const;
 
-export function buildProviders(env: Env, fetchImpl: FetchLike = fetch): Provider[] {
+export function buildProviders(env: Env, fetchImpl: FetchLike = fetch, anthropicClient?: AnthropicLike): Provider[] {
   const list: Provider[] = [
     openAICompatible(
       {
@@ -71,6 +73,8 @@ export function buildProviders(env: Env, fetchImpl: FetchLike = fetch): Provider
       env.CEREBRAS_API_KEY,
       fetchImpl,
     ),
+    // Claude: not OpenAI-compatible, so it has its own translating adapter.
+    anthropicProvider(env.ANTHROPIC_MODEL ?? "claude-opus-5-5", env.ANTHROPIC_API_KEY, anthropicClient),
   ];
   if (env.MOCK_PROVIDER_ENABLED === "true") {
     list.push(mockProvider(Number(env.MOCK_DELAY_MS ?? 300)));
