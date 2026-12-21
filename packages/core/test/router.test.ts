@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { buildProviders } from "../src/providers";
 import { resolveRoute } from "../src/router";
-import type { Team } from "../src/types";
+import { DEFAULT_CACHE, type Team } from "../src/types";
 import { ENV } from "./helpers";
 
-const team: Team = { id: "t", name: "t", budgetInrMicro: null, budgetTokens: null, blockedTopics: [], defaultPolicy: "cheapest" };
+const team: Team = { id: "t", name: "t", budgetInrMicro: null, budgetTokens: null, blockedTopics: [], defaultPolicy: "cheapest", cache: DEFAULT_CACHE, shadowProvider: null, ab: null };
 const providers = buildProviders({ ...ENV, MOCK_PROVIDER_ENABLED: "true" });
 const names = (model: string, t = team) => resolveRoute(model, t, providers).candidates.map((p) => p.name);
 

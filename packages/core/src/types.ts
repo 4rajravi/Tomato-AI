@@ -34,7 +34,18 @@ export interface Team {
   budgetTokens: number | null;
   blockedTopics: string[];
   defaultPolicy: PolicyName;
+  cache: CacheSettings;
+  shadowProvider: string | null; // G3: also send each request here, compare, never return it
+  ab: { provider: string; percent: number } | null; // bonus: send this % of "auto" traffic to one provider
 }
+
+export interface CacheSettings {
+  enabled: boolean;
+  threshold: number; // cosine similarity needed for a semantic hit (0-1)
+  ttlSeconds: number;
+}
+
+export const DEFAULT_CACHE: CacheSettings = { enabled: true, threshold: 0.9, ttlSeconds: 3600 };
 
 export interface ApiKeyRecord {
   id: string;
@@ -56,7 +67,14 @@ export interface Attempt {
   latencyMs: number;
 }
 
-/** One row per request. Only ever holds redacted text (redaction lands on day 3). */
+/** What the guardrails did to one request. */
+export interface GuardrailReport {
+  pii?: Record<string, number>; // counts of redacted items by kind
+  blockedTopic?: string;
+  schema?: "valid" | "repaired" | "failed";
+}
+
+/** One row per request. Only ever holds redacted text. */
 export interface Trace {
   requestId: string;
   teamId: string;
@@ -79,5 +97,12 @@ export interface Trace {
   ttftMs: number | null; // time to first token, streams only
   status: number; // HTTP status we returned
   error?: string;
+  sessionId?: string | null; // from X-Tomato-Session: groups an agent run's calls
+  shadow?: boolean; // a shadow-traffic copy (G3), not returned to the caller
+  abVariant?: string | null;
+  promptRef?: string | null; // "name@version" when the prompt registry was used
+  guardrails?: GuardrailReport;
+  requestPreview?: string; // redacted, truncated
+  responsePreview?: string; // redacted, truncated
   createdAt: string;
 }

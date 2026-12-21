@@ -26,7 +26,32 @@ export async function authenticate(req: Request, store: Store): Promise<{ key: A
   return found;
 }
 
-/** For tests. */
+/** Drops cached keys/teams, so the next request reads fresh settings. */
 export function clearAuthCache() {
   cache.clear();
+}
+
+// ---- config version ---------------------------------------------------------
+// Admin changes (team settings, prompt promotion) bump a counter in Redis. The
+// gateway reads it in the same Redis round trip as the rate limit, and when it
+// moves, every in-memory cache on this instance is dropped. So a change takes
+// effect on the next request everywhere, with no deploy and no extra latency.
+
+let seenVersion: number | null = null;
+const listeners: (() => void)[] = [clearAuthCache];
+
+export function onConfigChange(fn: () => void) {
+  listeners.push(fn);
+}
+
+/** Returns true when the version moved since the last call (caches were cleared). */
+export function syncConfigVersion(version: number): boolean {
+  if (seenVersion === null) {
+    seenVersion = version;
+    return false;
+  }
+  if (version === seenVersion) return false;
+  seenVersion = version;
+  for (const fn of listeners) fn();
+  return true;
 }
