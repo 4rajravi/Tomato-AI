@@ -1,0 +1,158 @@
+// The LLM providers behind the gateway.
+//
+// Groq, Gemini and Cerebras all expose OpenAI-compatible chat endpoints, so one
+// adapter (`openAICompatible`) talks to all three; only the base URL, key and
+// model differ. Model ids can be changed with env vars without a code change.
+//
+// Prices are list prices in US$ per 1M tokens, converted to rupees at
+// USD_TO_INR. We charge them even on free tiers so budgets mean something.
+
+export interface ProviderInfo {
+  name: string; // the name the X-Tomato-Chaos header uses
+  model: string; // provider's model id
+  usdPer1mIn: number;
+  usdPer1mOut: number;
+  quality: number; // 1-10, our own rough ranking for the "quality" policy
+  speedRank: number; // 1 = fastest; used by the "fastest" policy until we measure (day 2)
+}
+
+export interface Provider extends ProviderInfo {
+  /** False when the provider has no API key configured. */
+  available: boolean;
+  /** Send an OpenAI-shaped body; returns the raw upstream Response (JSON or SSE). */
+  chat(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response>;
+}
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+type Env = Record<string, string | undefined>;
+
+/** The real providers, in a fixed order. GET /api/eval/providers returns these names. */
+export const REAL_PROVIDER_NAMES = ["groq", "gemini", "cerebras"] as const;
+
+export function buildProviders(env: Env, fetchImpl: FetchLike = fetch): Provider[] {
+  const list: Provider[] = [
+    openAICompatible(
+      {
+        name: "groq",
+        model: env.GROQ_MODEL ?? "llama-3.3-70b-versatile",
+        usdPer1mIn: 0.59,
+        usdPer1mOut: 0.79,
+        quality: 7,
+        speedRank: 1,
+      },
+      "https://api.groq.com/openai/v1",
+      env.GROQ_API_KEY,
+      fetchImpl,
+    ),
+    openAICompatible(
+      {
+        name: "gemini",
+        model: env.GEMINI_MODEL ?? "gemini-3.8-flash",
+        usdPer1mIn: 0.5, // guess: confirm against Google's price page
+        usdPer1mOut: 3.0,
+        quality: 9,
+        speedRank: 3,
+      },
+      "https://generativelanguage.googleapis.com/v1beta/openai",
+      env.GEMINI_API_KEY,
+      fetchImpl,
+    ),
+    openAICompatible(
+      {
+        name: "cerebras",
+        model: env.CEREBRAS_MODEL ?? "qwen-3.8-27b",
+        usdPer1mIn: 0.6, // guess: confirm against Cerebras' price page
+        usdPer1mOut: 1.2,
+        quality: 8,
+        speedRank: 2,
+      },
+      "https://api.cerebras.ai/v1",
+      env.CEREBRAS_API_KEY,
+      fetchImpl,
+    ),
+  ];
+  if (env.MOCK_PROVIDER_ENABLED === "true") {
+    list.push(mockProvider(Number(env.MOCK_DELAY_MS ?? 300)));
+  }
+  return list;
+}
+
+function openAICompatible(
+  info: ProviderInfo,
+  baseUrl: string,
+  apiKey: string | undefined,
+  fetchImpl: FetchLike,
+): Provider {
+  return {
+    ...info,
+    available: Boolean(apiKey),
+    chat(body, signal) {
+      return fetchImpl(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ ...body, model: info.model }),
+        signal,
+      });
+    },
+  };
+}
+
+/**
+ * A fake provider for the load test (G2) and local development. It waits
+ * `delayMs`, then answers with a canned reply, streamed or not. It is only
+ * used when a caller asks for model "mock"; "auto" never picks it.
+ */
+export function mockProvider(delayMs: number): Provider {
+  return {
+    name: "mock",
+    model: "mock-1",
+    usdPer1mIn: 0,
+    usdPer1mOut: 0,
+    quality: 1,
+    speedRank: 0,
+    available: true,
+    async chat(body) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      const words = "This is a canned reply from the Tomato mock provider.".split(" ");
+      const usage = { prompt_tokens: 10, completion_tokens: words.length, total_tokens: 10 + words.length };
+      const id = `chatcmpl-mock-${Date.now()}`;
+      const created = Math.floor(Date.now() / 1000);
+      if (!body.stream) {
+        return Response.json({
+          id,
+          object: "chat.completion",
+          created,
+          model: "mock-1",
+          choices: [{ index: 0, message: { role: "assistant", content: words.join(" ") }, finish_reason: "stop" }],
+          usage,
+        });
+      }
+      const enc = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          const send = (o: unknown) => c.enqueue(enc.encode(`data: ${JSON.stringify(o)}\n\n`));
+          words.forEach((w, i) =>
+            send({
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model: "mock-1",
+              choices: [{ index: 0, delta: i === 0 ? { role: "assistant", content: w } : { content: " " + w }, finish_reason: null }],
+            }),
+          );
+          send({ id, object: "chat.completion.chunk", created, model: "mock-1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+          send({ id, object: "chat.completion.chunk", created, model: "mock-1", choices: [], usage });
+          c.enqueue(enc.encode("data: [DONE]\n\n"));
+          c.close();
+        },
+      });
+      return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+    },
+  };
+}
+
+/** Cost in integer micro-rupees. */
+export function costInrMicro(p: ProviderInfo, promptTokens: number, completionTokens: number, usdToInr: number): number {
+  const usd = (promptTokens * p.usdPer1mIn + completionTokens * p.usdPer1mOut) / 1_000_000;
+  return Math.round(usd * usdToInr * 1_000_000);
+}

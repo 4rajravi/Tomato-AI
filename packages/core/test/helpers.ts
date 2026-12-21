@@ -1,0 +1,56 @@
+import { buildProviders, type FetchLike } from "../src/providers";
+import { MemoryTraceQueue } from "../src/queue";
+import { MemoryStore } from "../src/store";
+import { handleEvalTeam } from "../src/hooks";
+import type { GatewayDeps } from "../src/gateway";
+
+export const ENV = { GROQ_API_KEY: "g", GEMINI_API_KEY: "m", CEREBRAS_API_KEY: "c", EVAL_HOOKS_ENABLED: "true" };
+
+/** A fake fetch whose behaviour is chosen per provider host. */
+export function fakeFetch(handlers: Record<string, (body: any) => Response | Promise<Response>>) {
+  const calls: { host: string; body: any }[] = [];
+  const f: FetchLike = async (url, init) => {
+    const host = new URL(url).host;
+    const body = JSON.parse(String(init?.body));
+    calls.push({ host, body });
+    const name = host.includes("groq") ? "groq" : host.includes("googleapis") ? "gemini" : "cerebras";
+    const h = handlers[name];
+    if (!h) return new Response("down", { status: 503 });
+    return h(body);
+  };
+  return { f, calls };
+}
+
+export function okJson(content: string, extra: object = {}) {
+  return Response.json({
+    id: "x", object: "chat.completion", created: 1, model: "m",
+    choices: [{ index: 0, message: { role: "assistant", content, ...extra }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+  });
+}
+
+export function sse(chunks: object[]) {
+  const text = chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
+  return new Response(text, { headers: { "content-type": "text/event-stream" } });
+}
+
+export async function setup(handlers: Parameters<typeof fakeFetch>[0], body: object = {}) {
+  const store = new MemoryStore();
+  const queue = new MemoryTraceQueue();
+  const { f, calls } = fakeFetch(handlers);
+  const deferred: Promise<unknown>[] = [];
+  const deps: GatewayDeps = {
+    store, queue, providers: buildProviders(ENV, f), usdToInr: 85, timeoutMs: 1000,
+    defer: (p) => void deferred.push(p),
+  };
+  const res = await handleEvalTeam(new Request("http://x/api/eval/team", { method: "POST", body: JSON.stringify(body) }), store, ENV);
+  const { api_key } = (await res.json()) as { api_key: string };
+  const chat = (payload: object) =>
+    new Request("http://x/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${api_key}`, "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  const flush = () => Promise.all(deferred);
+  return { deps, queue, calls, chat, apiKey: api_key, flush };
+}
