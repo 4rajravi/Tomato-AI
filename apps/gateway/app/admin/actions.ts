@@ -21,7 +21,7 @@ const numOrNull = (f: FormData, k: string) => {
 };
 
 export async function login(_: unknown, f: FormData) {
-  if (!passwordMatches(str(f, "password"))) return { error: "Wrong password." };
+  if (!passwordMatches(String(f.get("password") ?? ""))) return { error: "Wrong password." };
   (await cookies()).set(COOKIE, sessionToken(), { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 12 });
   redirect("/admin");
 }

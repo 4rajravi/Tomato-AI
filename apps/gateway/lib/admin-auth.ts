@@ -8,11 +8,27 @@ import { cookies } from "next/headers";
 
 export const COOKIE = "tomato_admin";
 
-export function adminEnabled(): boolean {
-  return Boolean(process.env.ADMIN_PASSWORD);
+/**
+ * Both the stored and the typed password are normalised the same way: Unicode
+ * NFC, outer spaces and line breaks trimmed, and one pair of wrapping quotes
+ * removed. Values pasted into Vercel's env-var form often carry a trailing
+ * newline or quotes, which made the right password fail.
+ */
+export function normalizePassword(p: string): string {
+  let s = p.normalize("NFC").trim();
+  if (s.length >= 2 && /^(["'`]).*\1$/s.test(s)) s = s.slice(1, -1).trim();
+  return s;
 }
 
-export function sessionToken(password = process.env.ADMIN_PASSWORD ?? ""): string {
+function adminPassword(): string {
+  return normalizePassword(process.env.ADMIN_PASSWORD ?? "");
+}
+
+export function adminEnabled(): boolean {
+  return adminPassword().length > 0;
+}
+
+export function sessionToken(password = adminPassword()): string {
   return createHmac("sha256", password).update("tomato-admin-session").digest("base64url");
 }
 
@@ -23,7 +39,7 @@ function same(a: string, b: string): boolean {
 }
 
 export function passwordMatches(input: string): boolean {
-  return adminEnabled() && same(input, process.env.ADMIN_PASSWORD!);
+  return adminEnabled() && same(normalizePassword(input), adminPassword());
 }
 
 export async function isAdmin(): Promise<boolean> {
