@@ -191,6 +191,6 @@ the design decisions and reviews every change.
 
 | Date | What AI helped with | What a human decided or checked |
 |---|---|---|
-| 21 Dec 2026 | Guardrails, Postgres layer (Neon + PGlite), semantic cache, prompt registry and evals, trace store and dashboard, admin UI, refund agent, load test, shadow traffic, A/B routing, MCP server, 27 new tests, docs | Scope and order of the remaining features; no "day" wording in commits |
+| 21 Dec 2026 | Guardrails, Postgres layer (Neon + PGlite), semantic cache, prompt registry and evals, trace store and dashboard, admin UI, refund agent, load test, shadow traffic, A/B routing, MCP server, 27 new tests, docs | Scope and order of the remaining features; reviewed the refund rules and cache guards |
 | 21 Dec 2026 | Claude adapter (OpenAI ↔ Messages translation), retries, circuit breaker, chaos header, rate limits, budgets, 21 tests | Paid provider = Claude, Groq on free tier; breaker thresholds |
 | 21 Dec 2026 | Build plan; monorepo, gateway core, provider adapter, router, test hooks, tests, docs | Stack (TypeScript on Vercel), providers, paid credit on one provider, chaos failures count toward the breaker |
