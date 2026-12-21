@@ -124,16 +124,10 @@ button.secondary { box-shadow: none; }
 th { background: var(--accent-soft); color: var(--accent-deep); }
 tbody tr:hover td { background: #fff8f7; }
 
-/* tiles: one colour each */
-.tile { --c: var(--accent); --cs: var(--accent-soft); position: relative; overflow: hidden; border-color: transparent; background: var(--cs); }
-.tile::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c); }
-.tile .v { color: var(--c); }
-.tile .l { color: #555; }
-.tile:nth-child(6n+2) { --c: var(--orange); --cs: #fef3ea; }
-.tile:nth-child(6n+3) { --c: var(--blue); --cs: #edf3fd; }
-.tile:nth-child(6n+4) { --c: var(--violet); --cs: #f3effc; }
-.tile:nth-child(6n+5) { --c: var(--green); --cs: #ecf7f0; }
-.tile:nth-child(6n+6) { --c: var(--teal); --cs: #e9f6f6; }
+/* tiles: plain black on white */
+.tile { background: #fff; border: 1px solid #e2e2e2; box-shadow: none; }
+.tile .v { color: #111; font-weight: 650; }
+.tile .l { color: var(--muted); }
 
 .chart { background: linear-gradient(180deg, #fff, var(--accent-soft)); border-color: var(--accent-line); }
 .chart div { background: linear-gradient(180deg, #e0604c, var(--accent)); opacity: .85; }
@@ -141,11 +135,7 @@ tbody tr:hover td { background: #fff8f7; }
 .chart div.err { background: linear-gradient(180deg, #f5c04a, var(--amber)); opacity: 1; }
 
 /* landing cards: a colour strip each */
-.grid3 a.card { border-top: 3px solid var(--accent); }
-.grid3 a.card:nth-child(2) { border-top-color: var(--orange); }
-.grid3 a.card:nth-child(3) { border-top-color: var(--blue); }
-.grid3 a.card:nth-child(4) { border-top-color: var(--violet); }
-.grid3 a.card:nth-child(5) { border-top-color: var(--green); }
+.grid3 a.card:hover { border-color: var(--accent); }
 .grid3 a.card:hover { box-shadow: 0 6px 20px rgba(0,0,0,.06); transform: translateY(-1px); transition: .15s; }
 .card { box-shadow: 0 1px 3px rgba(0,0,0,.03); }
 
