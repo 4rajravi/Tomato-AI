@@ -11,7 +11,8 @@
     "build": "npm run build -w @tomato/gateway",
     "test": "npm test -w @tomato/core",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "db:migrate": "node scripts/migrate.mjs"
+    "db:migrate": "node scripts/migrate.mjs",
+    "loadtest": "node scripts/loadtest.mjs"
   },
   "engines": {
     "node": ">=20"
