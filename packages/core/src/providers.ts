@@ -34,9 +34,10 @@ export function buildProviders(env: Env, fetchImpl: FetchLike = fetch): Provider
     openAICompatible(
       {
         name: "groq",
-        model: env.GROQ_MODEL ?? "llama-3.3-70b-versatile",
-        usdPer1mIn: 0.59,
-        usdPer1mOut: 0.79,
+        // llama-3.3-70b-versatile returned 404 for free accounts on 21 Dec 2026.
+        model: env.GROQ_MODEL ?? "openai/gpt-oss-120b",
+        usdPer1mIn: 0.33, // Groq price page, 21 Dec 2026
+        usdPer1mOut: 0.71,
         quality: 7,
         speedRank: 1,
       },
