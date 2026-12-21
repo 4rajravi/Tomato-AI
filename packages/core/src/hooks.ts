@@ -1,6 +1,6 @@
 import { errorResponse, GatewayError } from "./errors";
 import { generateApiKey } from "./keys";
-import { REAL_PROVIDER_NAMES } from "./providers";
+import type { Provider } from "./providers";
 import type { Store } from "./store";
 
 // Test hooks the graders' automated tests call. Names and shapes are fixed by
@@ -56,8 +56,14 @@ export async function handleEvalTeam(req: Request, store: Store, env: Record<str
   return Response.json({ api_key: k.key, team_id: team.id }, { status: 201 });
 }
 
-/** GET /api/eval/providers  ->  {providers: [...]}: the names X-Tomato-Chaos accepts. */
-export function handleEvalProviders(env: Record<string, string | undefined>): Response {
+/**
+ * GET /api/eval/providers  ->  {providers: [...]}: the names X-Tomato-Chaos accepts.
+ * Lists the real providers that are configured (have a key), since only those
+ * can actually serve traffic. The mock provider is never listed.
+ */
+export function handleEvalProviders(env: Record<string, string | undefined>, providers: Provider[]): Response {
   if (!hooksEnabled(env)) return notFound();
-  return Response.json({ providers: [...REAL_PROVIDER_NAMES] });
+  const real = providers.filter((p) => p.name !== "mock");
+  const configured = real.filter((p) => p.available);
+  return Response.json({ providers: (configured.length ? configured : real).map((p) => p.name) });
 }

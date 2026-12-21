@@ -10,13 +10,13 @@ const names = (model: string, t = team) => resolveRoute(model, t, providers).can
 
 describe("router", () => {
   it("orders by each policy", () => {
-    expect(names("cheapest")).toEqual(["groq", "cerebras", "gemini"]);
-    expect(names("fastest")).toEqual(["groq", "cerebras", "gemini"]);
-    expect(names("quality")).toEqual(["gemini", "cerebras", "groq"]);
+    expect(names("cheapest")).toEqual(["groq", "cerebras", "gemini", "anthropic"]);
+    expect(names("fastest")).toEqual(["groq", "cerebras", "gemini", "anthropic"]);
+    expect(names("quality")).toEqual(["anthropic", "gemini", "cerebras", "groq"]);
   });
   it("sends unknown models, including auto, to the team's default policy", () => {
-    expect(names("auto", { ...team, defaultPolicy: "quality" })).toEqual(["gemini", "cerebras", "groq"]);
-    expect(names("gpt-4o", { ...team, defaultPolicy: "quality" })).toEqual(["gemini", "cerebras", "groq"]);
+    expect(names("auto", { ...team, defaultPolicy: "quality" })).toEqual(["anthropic", "gemini", "cerebras", "groq"]);
+    expect(names("gpt-4o", { ...team, defaultPolicy: "quality" })).toEqual(["anthropic", "gemini", "cerebras", "groq"]);
   });
   it("never picks the mock provider unless asked", () => {
     expect(names("auto")).not.toContain("mock");

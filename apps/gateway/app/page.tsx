@@ -20,6 +20,8 @@ export default function Home() {
       <ul>
         <li><code>POST /v1/chat/completions</code></li>
         <li><code>GET /v1/models</code></li>
+        <li><code>GET /v1/usage</code>: month-to-date spend for your key's team</li>
+        <li><code>GET /api/health</code>: providers and circuit-breaker state</li>
         <li><code>POST /api/eval/team</code> and <code>GET /api/eval/providers</code> (when EVAL_HOOKS_ENABLED=true)</li>
       </ul>
     </main>
