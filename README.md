@@ -179,10 +179,13 @@ waiting on the provider) and the client's time to first byte.
 | Where | Requests | Failed | Overhead p50 | Overhead p95 | Client TTFB p95 (mock delay 300 ms) |
 |---|---|---|---|---|---|
 | Local `next start`, in-process storage, 21 Dec 2026 | 200 (4 × 50) | 0 | 0 ms | 0 ms | 400 ms |
-| Live on Vercel (Neon + Upstash) | to be measured once `MOCK_PROVIDER_ENABLED=true` is set | | | | |
+| Live on Vercel (Neon + Upstash, iad1), warm, 21 Dec 2026 | 200 (4 × 50) | 0 | 8 ms (max 33 ms) | 26 ms | 580 ms |
 
 Locally there is no network between the gateway and its stores, so overhead is
 near zero; the live run includes the one Redis round trip each request makes.
+The first live run, straight after a deploy, had overhead p95 401 ms: cold
+function starts plus first-time schema creation. The table shows the run after
+that warm-up.
 
 ## AI usage log
 
