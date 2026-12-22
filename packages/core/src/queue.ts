@@ -14,9 +14,12 @@ export interface TraceQueue {
   ack(ids: string[]): Promise<void>;
   /** Takes a short lock so only one instance drains at a time. */
   lock(ms: number): Promise<boolean>;
+  /** Releases the lock once draining is done. */
+  unlock(): Promise<void>;
 }
 
 export const TRACE_STREAM = "traces";
+const DRAIN_LOCK = "traces:drain:lock";
 
 export class RedisTraceQueue implements TraceQueue {
   constructor(private redis: Redis) {}
@@ -32,7 +35,10 @@ export class RedisTraceQueue implements TraceQueue {
     if (ids.length) await this.redis.xdel(TRACE_STREAM, ids);
   }
   async lock(ms: number) {
-    return (await this.redis.set("traces:drain:lock", "1", { nx: true, px: ms })) === "OK";
+    return (await this.redis.set(DRAIN_LOCK, "1", { nx: true, px: ms })) === "OK";
+  }
+  async unlock() {
+    await this.redis.del(DRAIN_LOCK);
   }
 }
 
@@ -48,7 +54,12 @@ export class MemoryTraceQueue implements TraceQueue {
   async ack(ids: string[]) {
     this.drained += ids.length;
   }
+  locked = false;
   async lock() {
-    return true;
+    if (this.locked) return false;
+    return (this.locked = true);
+  }
+  async unlock() {
+    this.locked = false;
   }
 }

@@ -32,16 +32,22 @@ function toRow(t: Trace) {
 export async function drainTraces(queue: TraceQueue, db: Db, maxBatches = 4): Promise<number> {
   if (!(await queue.lock(15_000))) return 0; // another instance is draining
   let total = 0;
-  for (let b = 0; b < maxBatches; b++) {
-    const batch = await queue.read(BATCH);
-    if (!batch.length) break;
-    await db.query(
-      `INSERT INTO traces SELECT * FROM jsonb_populate_recordset(NULL::traces, $1::jsonb) ON CONFLICT (request_id) DO NOTHING`,
-      [JSON.stringify(batch.map((e) => toRow(e.trace)))],
-    );
-    await queue.ack(batch.map((e) => e.id));
-    total += batch.length;
-    if (batch.length < BATCH) break;
+  try {
+    for (let b = 0; b < maxBatches; b++) {
+      const batch = await queue.read(BATCH);
+      if (!batch.length) break;
+      await db.query(
+        `INSERT INTO traces SELECT * FROM jsonb_populate_recordset(NULL::traces, $1::jsonb) ON CONFLICT (request_id) DO NOTHING`,
+        [JSON.stringify(batch.map((e) => toRow(e.trace)))],
+      );
+      await queue.ack(batch.map((e) => e.id));
+      total += batch.length;
+      if (batch.length < BATCH) break;
+    }
+  } finally {
+    // Release at once so the next request can drain; the 15 s expiry only
+    // matters if this instance dies mid-drain.
+    await queue.unlock();
   }
   return total;
 }

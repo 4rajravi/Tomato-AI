@@ -166,4 +166,31 @@ describe("trace store", () => {
     const byTeam = await spendByTeam(db);
     expect(byTeam.find((t) => t.teamId === s.teamId)?.requests).toBe(3);
   });
+
+  it("releases the drain lock so the next drain runs at once, even after a failure", async () => {
+    const s = await setup({ groq: () => okJson("hi") }, {}, { withDb: true });
+    const queue = s.queue;
+    await handleChatCompletion(s.chat(ask("first")), s.deps);
+    await s.flush();
+    expect(await drainTraces(queue, testDb())).toBe(1);
+    expect(queue.locked).toBe(false);
+
+    await handleChatCompletion(s.chat(ask("second")), s.deps);
+    await s.flush();
+    const broken = { query: async () => { throw new Error("db down"); } };
+    await expect(drainTraces(queue, broken)).rejects.toThrow("db down");
+    expect(queue.locked).toBe(false); // released in finally
+    expect(await drainTraces(queue, testDb())).toBe(1); // the trace was not lost
+  });
+
+  it("skips draining while another instance holds the lock", async () => {
+    const s = await setup({ groq: () => okJson("hi") }, {}, { withDb: true });
+    const queue = s.queue;
+    await handleChatCompletion(s.chat(ask("x")), s.deps);
+    await s.flush();
+    await queue.lock();
+    expect(await drainTraces(queue, testDb())).toBe(0);
+    await queue.unlock();
+    expect(await drainTraces(queue, testDb())).toBe(1);
+  });
 });
