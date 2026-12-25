@@ -3,6 +3,11 @@ import { TraceTable } from "@/components/trace-table";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Lists the newest traces, with filters.
+ * @param props.searchParams - team, session, and errors=1 for failures only.
+ * @returns The page.
+ */
 export default async function Traces({ searchParams }: { searchParams: Promise<{ team?: string; session?: string; errors?: string }> }) {
   const q = await searchParams;
   const rt = getRuntime();

@@ -40,11 +40,22 @@ export interface PromptRef {
 
 const VAR = /\{\{\s*([\w.-]+)\s*\}\}/g;
 
+/**
+ * Lists the {{name}} placeholders in a template.
+ * @param template - The prompt text.
+ * @returns Each placeholder name once, in order of first use.
+ */
 export function templateVariables(template: string): string[] {
   return [...new Set([...template.matchAll(VAR)].map((m) => m[1]!))];
 }
 
-/** Fills {{name}} placeholders. Every placeholder must have a value. */
+/**
+ * Fills {{name}} placeholders in a template.
+ * @param template - The prompt text.
+ * @param vars - Values for the placeholders.
+ * @returns The filled-in text.
+ * @throws GatewayError 400 when a placeholder has no value.
+ */
 export function renderTemplate(template: string, vars: Record<string, unknown> = {}): string {
   const missing = templateVariables(template).filter((v) => vars[v] === undefined || vars[v] === null);
   if (missing.length) {
@@ -53,21 +64,41 @@ export function renderTemplate(template: string, vars: Record<string, unknown> =
   return template.replace(VAR, (_, name: string) => String(vars[name]));
 }
 
+/** Stores prompts and their numbered versions in Postgres, and picks the version each request uses. */
 export class PromptRegistry {
   // id -> live version, cached per instance; cleared when the config version moves.
   private live = new Map<string, { version: PromptVersion; expires: number }>();
 
+  /**
+   * @param db - Postgres with the prompts and prompt_versions tables.
+   * @param bumpConfig - Tells every instance that config changed (used on promote).
+   */
   constructor(private db: Db, private bumpConfig: () => Promise<void>) {
     onConfigChange(() => this.live.clear());
   }
 
+  /**
+   * Creates a prompt with its first version, which is live straight away.
+   * @param id - Lowercase id with dashes, e.g. "order-intent".
+   * @param template - Text of v1, with {{variables}}.
+   * @param description - What the prompt is for.
+   * @param notes - Notes on this version.
+   * @returns Nothing.
+   * @throws Error when the id is not valid or already exists.
+   */
   async create(id: string, template: string, description = "", notes = ""): Promise<void> {
     if (!/^[a-z0-9][a-z0-9-]{1,63}$/.test(id)) throw new Error("Prompt id: lowercase letters, digits and dashes.");
     await this.db.query(`INSERT INTO prompts (id, description, live_version) VALUES ($1, $2, 1)`, [id, description]);
     await this.db.query(`INSERT INTO prompt_versions (prompt_id, version, template, notes) VALUES ($1, 1, $2, $3)`, [id, template, notes]);
   }
 
-  /** Adds the next version. It is NOT live until promoted. */
+  /**
+   * Adds the next version of a prompt. It is not live until promoted.
+   * @param id - The prompt id.
+   * @param template - The new text.
+   * @param notes - What changed in this version.
+   * @returns The new version number.
+   */
   async addVersion(id: string, template: string, notes = ""): Promise<number> {
     const rows = await this.db.query(
       `INSERT INTO prompt_versions (prompt_id, version, template, notes)
@@ -78,6 +109,13 @@ export class PromptRegistry {
     return Number(rows[0]!.version);
   }
 
+  /**
+   * Makes a version live for every caller, with no deploy: bumps the config version so all instances drop their cached copy.
+   * @param id - The prompt id.
+   * @param version - The version to make live.
+   * @returns Nothing.
+   * @throws Error when that version does not exist.
+   */
   async promote(id: string, version: number): Promise<void> {
     const rows = await this.db.query(
       `UPDATE prompts SET live_version = $2 WHERE id = $1
@@ -89,6 +127,10 @@ export class PromptRegistry {
     await this.bumpConfig(); // every other instance drops its cached copy
   }
 
+  /**
+   * Lists every prompt with all its versions.
+   * @returns The prompts, oldest first.
+   */
   async list(): Promise<PromptSummary[]> {
     const prompts = await this.db.query(`SELECT * FROM prompts ORDER BY created_at`);
     const versions = await this.db.query(`SELECT * FROM prompt_versions ORDER BY prompt_id, version`);
@@ -100,6 +142,12 @@ export class PromptRegistry {
     }));
   }
 
+  /**
+   * Reads one version of a prompt.
+   * @param id - The prompt id.
+   * @param version - The version to read; leave out for the live one.
+   * @returns The version, or null when it does not exist.
+   */
   async get(id: string, version?: number): Promise<PromptVersion | null> {
     const rows = version
       ? await this.db.query(`SELECT * FROM prompt_versions WHERE prompt_id = $1 AND version = $2`, [id, version])
@@ -107,7 +155,12 @@ export class PromptRegistry {
     return rows[0] ? toVersion(rows[0]) : null;
   }
 
-  /** The version a request should use: pinned, or the live one (cached for up to 60 s). */
+  /**
+   * Picks the version a request should use: the pinned one, or the live one (cached for up to 60 s).
+   * @param ref - The request's prompt field: id, optional version and variables.
+   * @returns The prompt version.
+   * @throws GatewayError 400 for a bad id, 404 when the prompt or version does not exist.
+   */
   async resolve(ref: PromptRef): Promise<PromptVersion> {
     if (!ref.id || typeof ref.id !== "string") throw new GatewayError(400, "'prompt.id' must be a string.", "invalid_request_error", "invalid_prompt");
     let v: PromptVersion | null;
@@ -124,6 +177,11 @@ export class PromptRegistry {
   }
 }
 
+/**
+ * Turns a prompt_versions row into a PromptVersion.
+ * @param r - The database row.
+ * @returns The version.
+ */
 function toVersion(r: Record<string, any>): PromptVersion {
   return { promptId: r.prompt_id, version: Number(r.version), template: r.template, notes: r.notes, createdAt: new Date(r.created_at).toISOString() };
 }

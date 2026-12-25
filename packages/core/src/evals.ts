@@ -45,12 +45,23 @@ export interface EvalSummary {
   errors: number;
 }
 
+/**
+ * Scores one eval output against the expected answer (case-insensitive).
+ * @param output - The model's reply.
+ * @param c - The case: expected text and match mode ("exact", or "contains" by default).
+ * @returns true if it passed.
+ */
 export function scoreCase(output: string, c: EvalCase): boolean {
   const out = output.trim().toLowerCase();
   const exp = c.expected.trim().toLowerCase();
   return c.match === "exact" ? out === exp : out.includes(exp);
 }
 
+/**
+ * Groups eval results by prompt version and model.
+ * @param results - Every case result of a run.
+ * @returns One row per version and model: cases, passed, accuracy, p50 latency, average cost and errors.
+ */
 export function summarize(results: EvalResult[]): EvalSummary[] {
   const groups = new Map<string, EvalResult[]>();
   for (const r of results) {
@@ -73,9 +84,26 @@ export function summarize(results: EvalResult[]): EvalSummary[] {
   }).sort((a, b) => a.version - b.version || a.model.localeCompare(b.model));
 }
 
+/**
+ * Eval datasets and runs: runs prompt versions against models on a labelled dataset and scores the answers.
+ */
 export class Evals {
+  /**
+   * @param db - The database (eval_datasets and eval_runs tables).
+   * @param prompts - The prompt registry, to read each version's template.
+   * @param providers - The providers that can be evaluated.
+   * @param usdToInr - Exchange rate for cost.
+   */
   constructor(private db: Db, private prompts: PromptRegistry, private providers: Provider[], private usdToInr: number) {}
 
+  /**
+   * Saves a labelled dataset for a prompt.
+   * @param promptId - The prompt it tests.
+   * @param name - Display name.
+   * @param cases - The cases: input, expected answer, optional variables and match mode.
+   * @returns The new dataset id.
+   * @throws Error when there are no cases.
+   */
   async createDataset(promptId: string, name: string, cases: EvalCase[]): Promise<string> {
     if (!cases.length) throw new Error("A dataset needs at least one case.");
     const id = newId("ds");
@@ -83,22 +111,46 @@ export class Evals {
     return id;
   }
 
+  /**
+   * Lists datasets, newest first.
+   * @param promptId - Only this prompt's datasets, or all when left out.
+   * @returns The datasets with their cases.
+   */
   async listDatasets(promptId?: string) {
     const rows = await this.db.query(`SELECT * FROM eval_datasets WHERE ($1::text IS NULL OR prompt_id = $1) ORDER BY created_at DESC`, [promptId ?? null]);
     return rows.map((r) => ({ id: r.id as string, promptId: r.prompt_id as string, name: r.name as string, cases: (typeof r.cases === "string" ? JSON.parse(r.cases) : r.cases) as EvalCase[] }));
   }
 
+  /**
+   * Lists eval runs, newest first.
+   * @param promptId - Only this prompt's runs, or all when left out.
+   * @param limit - The most to return.
+   * @returns The runs with their summaries.
+   */
   async listRuns(promptId?: string, limit = 20) {
     const rows = await this.db.query(`SELECT * FROM eval_runs WHERE ($1::text IS NULL OR prompt_id = $1) ORDER BY created_at DESC LIMIT $2`, [promptId ?? null, limit]);
     return rows.map(runFromRow);
   }
 
+  /**
+   * Reads one eval run.
+   * @param id - The run id.
+   * @returns The run, or null.
+   */
   async getRun(id: string) {
     const rows = await this.db.query(`SELECT * FROM eval_runs WHERE id = $1`, [id]);
     return rows[0] ? runFromRow(rows[0]) : null;
   }
 
-  /** Creates the run row and returns its id plus the work to run in the background. */
+  /**
+   * Starts an eval run: saves the run row, then runs every version × model × case in the background.
+   * @param promptId - The prompt.
+   * @param datasetId - The dataset to run.
+   * @param versions - Prompt versions to compare, e.g. [1, 2].
+   * @param models - Provider names to run them on.
+   * @returns The run id, and the background work (the caller passes it to waitUntil).
+   * @throws Error when a provider is unknown or has no key.
+   */
   async start(promptId: string, datasetId: string, versions: number[], models: string[]): Promise<{ runId: string; work: Promise<void> }> {
     const providers = models.map((m) => {
       const p = this.providers.find((x) => x.name === m);
@@ -113,6 +165,16 @@ export class Evals {
     return { runId, work };
   }
 
+  /**
+   * Runs all cases (4 at a time) and saves the results and summary on the run.
+   * @param runId - The run.
+   * @param promptId - The prompt.
+   * @param datasetId - The dataset.
+   * @param versions - Versions to run.
+   * @param providers - Providers to run them on.
+   * @returns Nothing.
+   * @throws Error when the dataset or a version is missing (start() marks the run failed).
+   */
   private async execute(runId: string, promptId: string, datasetId: string, versions: number[], providers: Provider[]) {
     const ds = (await this.listDatasets(promptId)).find((d) => d.id === datasetId);
     if (!ds) throw new Error("dataset not found");
@@ -136,6 +198,15 @@ export class Evals {
     );
   }
 
+  /**
+   * Runs one case: renders the version's template as the system message and calls the provider directly.
+   * @param version - Prompt version number.
+   * @param template - That version's text.
+   * @param p - The provider.
+   * @param c - The case.
+   * @param caseIndex - The case's position in the dataset.
+   * @returns The result: output, pass or fail, latency, cost and any error.
+   */
   private async runCase(version: number, template: string, p: Provider, c: EvalCase, caseIndex: number): Promise<EvalResult> {
     const messages: ChatMessage[] = [
       { role: "system", content: renderTemplate(template, c.variables ?? {}) },
@@ -156,7 +227,17 @@ export class Evals {
   }
 }
 
+/**
+ * Turns an eval_runs row into a run object.
+ * @param r - The row.
+ * @returns The run.
+ */
 function runFromRow(r: Record<string, any>) {
+  /**
+   * Parses a JSON column that may come back as text.
+   * @param v - The value.
+   * @returns The parsed value.
+   */
   const j = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
   return {
     id: r.id as string,
@@ -173,10 +254,19 @@ function runFromRow(r: Record<string, any>) {
   };
 }
 
-/** Runs async jobs with at most `size` in flight. Keeps result order. */
+/**
+ * Runs async jobs with at most `size` running at once. Keeps result order.
+ * @param jobs - Functions that each start one job.
+ * @param size - The most jobs at the same time.
+ * @returns The results, in the same order as jobs.
+ */
 async function pool<T>(jobs: (() => Promise<T>)[], size: number): Promise<T[]> {
   const out: T[] = new Array(jobs.length);
   let next = 0;
+  /**
+   * Takes the next job until none are left.
+   * @returns Nothing.
+   */
   const worker = async () => {
     while (next < jobs.length) {
       const i = next++;
@@ -212,7 +302,12 @@ export const DEMO_CASES: EvalCase[] = [
   { input: "I got the wrong colour, I'd like to send it back", expected: "return", variables: { shop: "Tomato" } },
 ];
 
-/** Creates the demo prompt (v1 live, v2 waiting) and its dataset, once. */
+/**
+ * Creates the demo prompt (v1 live, v2 waiting) and its 8-case dataset, once.
+ * @param prompts - The prompt registry.
+ * @param evals - The evals store.
+ * @returns Nothing.
+ */
 export async function seedDemoPrompt(prompts: PromptRegistry, evals: Evals): Promise<void> {
   if (await prompts.get(DEMO_PROMPT_ID)) return;
   await prompts.create(DEMO_PROMPT_ID, DEMO_V1, "Classify a customer message into an intent label", "first try: vague");

@@ -18,6 +18,12 @@ const base = (process.argv[2] ?? "http://localhost:3000").replace(/\/$/, "");
 const concurrency = Number(process.argv[3] ?? 50);
 const rounds = Number(process.argv[4] ?? 4);
 
+/**
+ * Percentile of a list of numbers.
+ * @param xs - The numbers.
+ * @param p - Percentile, 0 to 100.
+ * @returns The value at that percentile.
+ */
 const pct = (xs, p) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)] : NaN;
@@ -27,6 +33,10 @@ const team = await fetch(`${base}/api/eval/team`, { method: "POST", body: JSON.s
 if (!team.ok) throw new Error(`could not create a team: ${team.status} ${await team.text()}`);
 const { api_key } = await team.json();
 
+/**
+ * Runs one streamed request against the mock provider and times it.
+ * @returns ok (the stream ended with [DONE]), HTTP status, the gateway overhead header, client time to first byte and total time.
+ */
 async function one() {
   const t0 = performance.now();
   const res = await fetch(`${base}/v1/chat/completions`, {
@@ -63,6 +73,12 @@ const ok = results.filter((r) => r.ok);
 const failed = results.filter((r) => !r.ok);
 const overhead = ok.map((r) => r.overhead).filter(Number.isFinite);
 const ttfb = ok.map((r) => r.ttfb);
+/**
+ * Formats one result line.
+ * @param name - What is measured.
+ * @param xs - The measurements in ms.
+ * @returns The line with p50, p95 and max.
+ */
 const row = (name, xs) => `${name.padEnd(26)} p50 ${String(Math.round(pct(xs, 50))).padStart(5)} ms   p95 ${String(Math.round(pct(xs, 95))).padStart(5)} ms   max ${String(Math.round(Math.max(...xs))).padStart(5)} ms`;
 
 console.log(`target: ${base}`);

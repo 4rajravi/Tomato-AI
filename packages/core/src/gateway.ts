@@ -34,6 +34,7 @@ import type { Attempt, ChatMessage, ChatRequest, GuardrailReport, Team, Trace, U
 //
 // The hot path ends at step 9. Everything in step 10 runs after the response.
 
+/** Everything handleChatCompletion needs. Built once by getRuntime(); tests build their own. */
 export interface GatewayDeps {
   store: Store;
   queue: TraceQueue;
@@ -63,6 +64,11 @@ const FORWARDED_FIELDS = [
 ] as const;
 
 const PREVIEW_CHARS = 400;
+/**
+ * Short, PII-redacted copy of a text for the trace.
+ * @param s - The text.
+ * @returns At most 400 characters, with PII replaced.
+ */
 const preview = (s: string) => redactText(s.length > PREVIEW_CHARS ? s.slice(0, PREVIEW_CHARS) + "…" : s).text;
 
 type Outcome =
@@ -71,13 +77,22 @@ type Outcome =
   | { kind: "next"; status: number; error: string } // provider unusable (401/403/404): no retry, fall back
   | { kind: "caller"; status: number; error: string }; // the caller's fault: return it
 
+/**
+ * Decides what to do after a provider error status.
+ * @param status - The provider's HTTP status.
+ * @returns "retry" (408, 429, 5xx), "next" (401, 403, 404: try the next provider) or "caller" (other 4xx: the caller's mistake).
+ */
 function classify(status: number): "retry" | "next" | "caller" {
   if (status === 408 || status === 429 || status >= 500) return "retry";
   if (status === 401 || status === 403 || status === 404) return "next";
   return "caller";
 }
 
-/** Parses `X-Tomato-Chaos: fail-provider=groq` (comma-separated names allowed). */
+/**
+ * Parses the X-Tomato-Chaos header, e.g. "fail-provider=groq" (comma-separated names allowed).
+ * @param header - The header value, or null.
+ * @returns The provider names to treat as failing (lowercase).
+ */
 export function parseChaos(header: string | null): Set<string> {
   const out = new Set<string>();
   for (const part of (header ?? "").split(";")) {
@@ -87,12 +102,52 @@ export function parseChaos(header: string | null): Set<string> {
   return out;
 }
 
-/** Exponential backoff with full jitter: random in [0, base * 2^attempt], capped at 2 s. */
+/**
+ * Wait before a retry: exponential backoff with full jitter, capped at 2 s.
+ * @param attempt - Retry number, starting at 0.
+ * @param baseMs - Base delay.
+ * @param retryAfterMs - The provider's Retry-After, if it sent one; the wait is never shorter.
+ * @returns Milliseconds to wait.
+ */
 export function backoffMs(attempt: number, baseMs: number, retryAfterMs?: number): number {
   const exp = Math.min(2000, baseMs * 2 ** attempt);
   return Math.max(retryAfterMs ?? 0, Math.round(Math.random() * exp));
 }
 
+/**
+ * The first choice's text.
+ * @param json - A chat completion.
+ * @returns The text, or "" when there is none.
+ */
+function replyText(json: any): string {
+  return String(json?.choices?.[0]?.message?.content ?? "");
+}
+
+/**
+ * The token, source and cost fields of a trace for one provider's usage.
+ * @param provider - The provider (for its prices).
+ * @param usage - Token counts.
+ * @param fromProvider - true if the provider reported the usage, false if it was estimated.
+ * @param usdToInr - Exchange rate.
+ * @returns promptTokens, completionTokens, usageSource and costInrMicro.
+ */
+function usageFields(provider: Provider, usage: Usage, fromProvider: boolean, usdToInr: number) {
+  return {
+    promptTokens: usage.prompt_tokens,
+    completionTokens: usage.completion_tokens,
+    usageSource: (fromProvider ? "provider" : "estimate") as Trace["usageSource"],
+    costInrMicro: costInrMicro(provider, usage.prompt_tokens, usage.completion_tokens, usdToInr),
+  };
+}
+
+/**
+ * Applies the key's rate limit and the team's ₹ and token budgets.
+ * @param team - The caller's team (its budgets).
+ * @param rpm - The key's requests-per-minute limit.
+ * @param check - Counts and spend from Limits.check.
+ * @returns The x-ratelimit-* headers to send with the response.
+ * @throws GatewayError 429 with a clear message when a limit or budget is exceeded.
+ */
 function checkLimits(team: Team, rpm: number, check: { requestsThisMinute: number; resetSeconds: number; spend: { inrMicro: number; tokens: number } }) {
   const headers = {
     "x-ratelimit-limit-requests": String(rpm),
@@ -113,6 +168,12 @@ function checkLimits(team: Team, rpm: number, check: { requestsThisMinute: numbe
   return headers;
 }
 
+/**
+ * POST /v1/chat/completions: the whole hot path (steps 1 to 10 above).
+ * @param req - The incoming OpenAI-style request.
+ * @param deps - Stores, providers, cache and settings.
+ * @returns The chat completion (JSON or SSE stream), or an OpenAI-style error response. Never throws.
+ */
 export async function handleChatCompletion(req: Request, deps: GatewayDeps): Promise<Response> {
   const t0 = performance.now();
   const requestId = newId("req");
@@ -170,10 +231,21 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
     const attempts: Attempt[] = [];
     const breakerEvents: { provider: string; ok: boolean; probe: boolean }[] = [];
     let providerMs = 0;
+    /**
+     * Records one attempt on a provider for the trace.
+     * @param p - The provider.
+     * @param a - Status, HTTP status, error and latency.
+     * @returns The new number of attempts.
+     */
+    const logAttempt = (p: Provider, a: Omit<Attempt, "provider" | "model">) => attempts.push({ provider: p.name, model: p.model, ...a });
     const lastUser = [...callerMessages].reverse().find((m) => m.role === "user");
     const requestPreview = lastUser ? preview(messageText(lastUser)) : "";
 
-    /** Everything that happens after the response: breakers, budget, trace. */
+    /**
+     * Everything after the response: breakers, budget, trace. Runs inside defer(), so it never delays the caller.
+     * @param fields - Trace fields to set on top of the defaults.
+     * @returns Nothing.
+     */
     const finish = async (fields: Partial<Trace>) => {
       const latencyMs = Math.round(performance.now() - t0);
       const t: Trace = {
@@ -218,8 +290,7 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
         const { hit, embedding } = await deps.cache.lookup(team, key);
         if (hit) {
           const json = cachedResponse(hit, requestId);
-          const content = String(json.choices?.[0]?.message?.content ?? "");
-          deps.defer(finish({ cache: hit.kind, provider: "cache", model: json.model ?? null, responsePreview: preview(content) }));
+          deps.defer(finish({ cache: hit.kind, provider: "cache", model: json.model ?? null, responsePreview: preview(replyText(json)) }));
           return Response.json(json, {
             headers: {
               ...baseHeaders, "x-tomato-cache": hit.kind, "x-tomato-cache-similarity": hit.similarity.toFixed(3),
@@ -239,7 +310,12 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
     // Always ask for usage on streams: budgets need real token counts.
     if (stream) upstreamBody.stream_options = { include_usage: true };
 
-    /** One call to one provider, with a timeout. For streams, waits for the first chunk. */
+    /**
+     * One call to one provider, with a timeout. For streams, waits for the first chunk so a stream that dies at once can still fall back.
+     * @param provider - The provider.
+     * @param payload - The body to send (defaults to the request's forwarded fields).
+     * @returns "ok" with the response, or "retry", "next" or "caller" with the error.
+     */
     const callOnce = async (provider: Provider, payload = upstreamBody): Promise<Outcome> => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs);
@@ -270,10 +346,10 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
     };
 
     /**
-     * Shadow traffic (G3): after the caller has their answer, send the same
-     * request to the team's shadow provider and trace it as "<id>:shadow".
-     * The caller never sees it and it is not billed to the team's budget; the
-     * dashboard compares the two answers' latency, cost and text.
+     * Shadow traffic (G3): after the caller has their answer, sends the same request to the team's shadow provider
+     * and traces it as "<id>:shadow". The caller never sees it and it is not billed to the team.
+     * @param name - The shadow provider's name.
+     * @returns Nothing.
      */
     const shadowCall = async (name: string) => {
       const p = deps.providers.find((x) => x.name === name && x.available);
@@ -284,12 +360,7 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
       let fields: Partial<Trace> = { status: 502, error: out.kind === "ok" ? undefined : out.error };
       if (out.kind === "ok") {
         const j = (await out.res.json()) as any;
-        const u: Usage = j.usage ?? estimateUsage(body, j);
-        fields = {
-          status: 200, promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, usageSource: j.usage ? "provider" : "estimate",
-          costInrMicro: costInrMicro(p, u.prompt_tokens, u.completion_tokens, deps.usdToInr),
-          responsePreview: preview(String(j.choices?.[0]?.message?.content ?? "")),
-        };
+        fields = { status: 200, ...usageFields(p, j.usage ?? estimateUsage(body, j), !!j.usage, deps.usdToInr), responsePreview: preview(replyText(j)) };
       }
       await deps.queue.push({
         requestId: `${requestId}:shadow`, teamId: team.id, keyId: key.id, route: route.route, policy: route.policy,
@@ -301,18 +372,18 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
 
     for (const [i, provider] of route.candidates.entries()) {
       if (!provider.available) {
-        attempts.push({ provider: provider.name, model: provider.model, status: "skipped", error: "no API key configured", latencyMs: 0 });
+        logAttempt(provider, { status: "skipped", error: "no API key configured", latencyMs: 0 });
         continue;
       }
       if (chaos.has(provider.name)) {
         // Chaos: treat the provider as failing, exactly like a real 503.
-        attempts.push({ provider: provider.name, model: provider.model, status: "error", httpStatus: 503, error: "chaos: fail-provider", latencyMs: 0 });
+        logAttempt(provider, { status: "error", httpStatus: 503, error: "chaos: fail-provider", latencyMs: 0 });
         breakerEvents.push({ provider: provider.name, ok: false, probe: false });
         continue;
       }
       const gate = await deps.breaker.check(provider.name);
       if (gate === "open") {
-        attempts.push({ provider: provider.name, model: provider.model, status: "skipped", error: "circuit open", latencyMs: 0 });
+        logAttempt(provider, { status: "skipped", error: "circuit open", latencyMs: 0 });
         continue;
       }
       const probe = gate === "probe";
@@ -330,7 +401,7 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
 
         if (out.kind !== "ok") {
           providerMs += ms;
-          attempts.push({ provider: provider.name, model: provider.model, status: "error", httpStatus: out.status, error: out.error, latencyMs: Math.round(ms) });
+          logAttempt(provider, { status: "error", httpStatus: out.status, error: out.error, latencyMs: Math.round(ms) });
           if (out.kind === "caller") {
             // The caller sent something the provider rejects: pass it back, no fallback.
             deps.defer(finish({ status: out.status, error: out.error }));
@@ -356,15 +427,18 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
 
         if (!stream) {
           providerMs += ms;
-          attempts.push({ provider: provider.name, model: provider.model, status: "ok", httpStatus: 200, latencyMs: Math.round(ms) });
+          logAttempt(provider, { status: "ok", httpStatus: 200, latencyMs: Math.round(ms) });
           let json = (await out.res.json()) as { usage?: Usage; choices?: any[]; [k: string]: unknown };
           for (const c of json.choices ?? []) delete c?.message?.reasoning; // non-standard field some models add
           let usage = json.usage ?? estimateUsage(body, json);
-          let usageSource: Trace["usageSource"] = json.usage ? "provider" : "estimate";
+          let usageFromProvider = !!json.usage;
+          /**
+           * Trace fields for this non-stream answer, read at the time of the call (usage can grow after a schema repair).
+           * @returns Provider, model, fallback, usage, cost and a preview of the reply.
+           */
           const traceFields = () => ({
-            provider: provider.name, model: provider.model, fallback, promptTokens: usage.prompt_tokens,
-            completionTokens: usage.completion_tokens, usageSource,
-            costInrMicro: costInrMicro(provider, usage.prompt_tokens, usage.completion_tokens, deps.usdToInr),
+            provider: provider.name, model: provider.model, fallback,
+            ...usageFields(provider, usage, usageFromProvider, deps.usdToInr),
             responsePreview: preview(String(json.choices?.[0]?.message?.content ?? JSON.stringify(json.choices?.[0]?.message?.tool_calls ?? ""))),
           });
 
@@ -390,11 +464,11 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
                 const fj = (await fixed.res.json()) as typeof json;
                 const fu = fj.usage ?? estimateUsage(body, fj);
                 usage = { prompt_tokens: usage.prompt_tokens + fu.prompt_tokens, completion_tokens: usage.completion_tokens + fu.completion_tokens, total_tokens: usage.total_tokens + fu.total_tokens };
-                if (!fj.usage) usageSource = "estimate";
+                if (!fj.usage) usageFromProvider = false;
                 fixedErrors = checkReply(fj.choices?.[0]?.message?.content, schema);
                 if (!fixedErrors.length) json = { ...fj, usage };
               }
-              attempts.push({ provider: provider.name, model: provider.model, status: fixedErrors.length ? "error" : "ok", httpStatus: 200, error: "schema repair", latencyMs: Math.round(performance.now() - rStart) });
+              logAttempt(provider, { status: fixedErrors.length ? "error" : "ok", httpStatus: 200, error: "schema repair", latencyMs: Math.round(performance.now() - rStart) });
               if (fixedErrors.length) {
                 guardrails.schema = "failed";
                 deps.defer(finish({ ...traceFields(), status: 502, error: `schema invalid after repair: ${fixedErrors[0]}` }));
@@ -416,13 +490,11 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
         deps.defer(new Promise<void>((r) => (resolveDone = r)));
         piped.done.then(async (s) => {
           providerMs += performance.now() - aStart;
-          attempts.push({ provider: provider.name, model: provider.model, status: s.error ? "error" : "ok", httpStatus: 200, error: s.error, latencyMs: Math.round(performance.now() - aStart) });
+          logAttempt(provider, { status: s.error ? "error" : "ok", httpStatus: 200, error: s.error, latencyMs: Math.round(performance.now() - aStart) });
           const usage = s.usage ?? { prompt_tokens: estimateTokens(JSON.stringify(body.messages)), completion_tokens: estimateTokens(s.text), total_tokens: 0 };
           await finish({
             provider: provider.name, model: provider.model, fallback,
-            promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens,
-            usageSource: s.usage ? "provider" : "estimate",
-            costInrMicro: costInrMicro(provider, usage.prompt_tokens, usage.completion_tokens, deps.usdToInr),
+            ...usageFields(provider, usage, !!s.usage, deps.usdToInr),
             ttftMs: s.firstTokenAt === null ? null : Math.round(s.firstTokenAt - t0),
             error: s.error,
             responsePreview: preview(s.text),
@@ -456,10 +528,12 @@ interface StreamSummary {
 }
 
 /**
- * Re-emits the provider's SSE stream to the caller, chunk by chunk, while
- * collecting token usage and the time of the first token. If the caller did
- * not ask for usage, the extra usage-only chunk is dropped so strict OpenAI
- * clients see exactly what they expect.
+ * Passes the provider's SSE stream to the caller chunk by chunk, collecting usage, text and time to first token.
+ * Drops the usage-only chunk unless the caller asked for it, and removes non-standard fields.
+ * @param first - The first chunk, already read by callOnce.
+ * @param it - The rest of the provider's stream.
+ * @param clientWantsUsage - Whether the caller set stream_options.include_usage.
+ * @returns The stream to send, and a promise of the summary that resolves when the stream ends.
  */
 function pipeStream(first: IteratorResult<string>, it: AsyncIterator<string>, clientWantsUsage: boolean) {
   const enc = new TextEncoder();
@@ -467,6 +541,11 @@ function pipeStream(first: IteratorResult<string>, it: AsyncIterator<string>, cl
   let resolve!: (s: StreamSummary) => void;
   const done = new Promise<StreamSummary>((r) => (resolve = r));
 
+  /**
+   * Reads one chunk and returns what to send on.
+   * @param data - The chunk's JSON text.
+   * @returns The SSE text to send, or null to drop the chunk.
+   */
   const handle = (data: string): string | null => {
     let chunk: any;
     try {
@@ -494,6 +573,10 @@ function pipeStream(first: IteratorResult<string>, it: AsyncIterator<string>, cl
   };
 
   const stream = new ReadableStream<Uint8Array>({
+    /**
+     * Copies chunks until [DONE]; if the provider stream breaks, ends with an error event.
+     * @param controller - The stream controller.
+     */
     async start(controller) {
       try {
         let r = first;
@@ -526,10 +609,21 @@ function pipeStream(first: IteratorResult<string>, it: AsyncIterator<string>, cl
 }
 
 // Rough fallback when a provider returns no usage: ~4 characters per token.
+/**
+ * Rough token count when a provider returns no usage: about 4 characters per token.
+ * @param text - The text.
+ * @returns Estimated tokens.
+ */
 function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
+/**
+ * Estimated usage for a non-stream reply that came without usage.
+ * @param req - The chat request (prompt side).
+ * @param res - The reply (completion side).
+ * @returns Estimated prompt, completion and total tokens.
+ */
 function estimateUsage(req: ChatRequest, res: any): Usage {
   const prompt = estimateTokens(JSON.stringify(req.messages));
   const completion = estimateTokens(JSON.stringify(res?.choices?.[0]?.message ?? ""));

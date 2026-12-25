@@ -40,6 +40,11 @@ export interface Runtime {
 // On globalThis so every Next.js route bundle in one process shares one runtime.
 const G = globalThis as unknown as { __tomatoRuntime?: Runtime };
 
+/**
+ * Builds the gateway's dependencies from environment variables, once per server instance, and reuses them after.
+ * @param env - Environment variables (defaults to process.env).
+ * @returns Database, stores, queue, limits, breaker, providers, cache, prompts, evals and settings.
+ */
 export function getRuntime(env: Env = process.env): Runtime {
   if (G.__tomatoRuntime) return G.__tomatoRuntime;
 
@@ -76,6 +81,10 @@ export function getRuntime(env: Env = process.env): Runtime {
     timeoutMs: Number(env.PROVIDER_TIMEOUT_MS ?? 20_000),
     maxRetries: Number(env.PROVIDER_MAX_RETRIES ?? 1),
     backoffBaseMs: Number(env.BACKOFF_BASE_MS ?? 250),
+    /**
+     * Drains traces into Postgres now and then, after a response.
+     * @returns The drain promise, or null when it is too soon.
+     */
     afterRequest: () => maybeDrain(queue, db),
     env,
   };

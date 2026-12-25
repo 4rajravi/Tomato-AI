@@ -10,6 +10,10 @@ const PAGES = [
   ["/agent", "Refund agent", "A tool-using support agent that calls this gateway like any other client."],
 ] as const;
 
+/**
+ * The landing page: what the gateway is, how to call it, the pages, providers and API.
+ * @returns The page.
+ */
 export default function Home() {
   const { providers } = getRuntime();
   const real = providers.filter((p) => p.name !== "mock");

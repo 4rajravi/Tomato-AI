@@ -1,9 +1,13 @@
 import { getRuntime } from "@tomato/core";
 import { CreateTeamForm } from "@/components/forms";
-import { ago, inr } from "@/lib/format";
+import { ago, inrMicro } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Lists teams with their spend, and the New team form.
+ * @returns The page.
+ */
 export default async function Teams() {
   const rt = getRuntime();
   const teams = await rt.store.listTeams();
@@ -23,8 +27,8 @@ export default async function Teams() {
               <td><a href={`/admin/teams/${t.id}`}>{t.name}</a><div className="muted small">{t.id}</div></td>
               <td>{t.defaultPolicy}</td>
               <td className="num">{t.keyCount}</td>
-              <td className="num">{inr(spend[i]!.inrMicro / 1e6)}</td>
-              <td className="num">{t.budgetInrMicro === null ? "none" : inr(t.budgetInrMicro / 1e6)}</td>
+              <td className="num">{inrMicro(spend[i]!.inrMicro)}</td>
+              <td className="num">{t.budgetInrMicro === null ? "none" : inrMicro(t.budgetInrMicro)}</td>
               <td className="small">{t.blockedTopics.join(", ")}</td>
               <td className="small">{ago(t.createdAt)}</td>
             </tr>

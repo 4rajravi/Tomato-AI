@@ -19,6 +19,14 @@ const G = globalThis as unknown as { __tomatoAuth?: AuthState };
 const state: AuthState = (G.__tomatoAuth ??= { cache: new Map(), listeners: [], seen: null });
 const cache = state.cache;
 
+/**
+ * Finds the API key and team behind a request's `Authorization: Bearer <key>` header.
+ * Uses a 30 s in-memory cache before asking the store.
+ * @param req - The incoming request; only its Authorization header is read.
+ * @param store - Where keys and teams are stored (Postgres or memory).
+ * @returns The active key and its team.
+ * @throws GatewayError 401 when the header is missing or the key is unknown or revoked.
+ */
 export async function authenticate(req: Request, store: Store): Promise<{ key: ApiKeyRecord; team: Team }> {
   const header = req.headers.get("authorization") ?? "";
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
@@ -36,7 +44,10 @@ export async function authenticate(req: Request, store: Store): Promise<{ key: A
   return found;
 }
 
-/** Drops cached keys/teams, so the next request reads fresh settings. */
+/**
+ * Drops every cached key and team, so the next request reads fresh settings.
+ * @returns Nothing.
+ */
 export function clearAuthCache() {
   cache.clear();
 }
@@ -47,11 +58,22 @@ export function clearAuthCache() {
 // moves, every in-memory cache on this instance is dropped. So a change takes
 // effect on the next request everywhere, with no deploy and no extra latency.
 
+/**
+ * Registers a function to run whenever an admin change is detected (see syncConfigVersion).
+ * Other modules use it to clear their own caches.
+ * @param fn - Called with no arguments each time the config version moves.
+ * @returns Nothing.
+ */
 export function onConfigChange(fn: () => void) {
   state.listeners.push(fn);
 }
 
-/** Returns true when the version moved since the last call (caches were cleared). */
+/**
+ * Compares the config version read from Redis with the last one this instance saw.
+ * When it moved, clears the auth cache and runs every onConfigChange listener.
+ * @param version - The current value of the Redis `cfg:version` counter.
+ * @returns true if the version changed (caches were cleared), false otherwise.
+ */
 export function syncConfigVersion(version: number): boolean {
   if (state.seen === null) {
     state.seen = version;

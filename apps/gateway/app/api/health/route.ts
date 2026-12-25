@@ -2,7 +2,10 @@ import { getRuntime } from "@tomato/core";
 
 export const dynamic = "force-dynamic";
 
-// Liveness plus each provider's circuit-breaker state (closed / open / half-open).
+/**
+ * GET /api/health: liveness plus each provider's circuit-breaker state.
+ * @returns {ok, providers: [{name, model, configured, breaker}]}.
+ */
 export async function GET() {
   const { providers, breaker } = getRuntime();
   const list = await Promise.all(

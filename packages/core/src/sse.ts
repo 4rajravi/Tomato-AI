@@ -1,7 +1,11 @@
 // Tiny Server-Sent Events helpers. An SSE stream is lines of "data: <json>"
 // separated by blank lines, ending with "data: [DONE]".
 
-/** Splits a byte stream into the payloads of its "data:" lines. */
+/**
+ * Splits an SSE byte stream into the payloads of its "data:" lines.
+ * @param body - The response body.
+ * @returns An async iterator of payload strings (JSON text, or "[DONE]").
+ */
 export async function* readSseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   const reader = body.getReader();
   const dec = new TextDecoder();
@@ -25,6 +29,11 @@ export async function* readSseData(body: ReadableStream<Uint8Array>): AsyncGener
   }
 }
 
+/**
+ * Formats one SSE event.
+ * @param data - A string (sent as is, e.g. "[DONE]") or an object (sent as JSON).
+ * @returns The "data: ...\n\n" text.
+ */
 export function sseEvent(data: unknown): string {
   return `data: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`;
 }

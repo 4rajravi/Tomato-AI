@@ -20,6 +20,7 @@ const PRICES: Record<string, { in: number; out: number }> = {
 
 /** The slice of the SDK client we use; tests pass a fake. */
 type Create = (body: any, options?: { signal?: AbortSignal }) => Promise<any>;
+/** The slice of the Anthropic SDK client the adapter uses; tests pass a fake. */
 export interface AnthropicLike {
   messages: { create: Create };
   beta: { messages: { create: Create } };
@@ -30,6 +31,13 @@ export interface AnthropicLike {
 // the same call. Haiku has no server-side fallback.
 const FALLBACK_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5"];
 
+/**
+ * The Claude provider: translates OpenAI-shaped requests to the Messages API and the replies back.
+ * @param model - Claude model id, e.g. "claude-opus-5-5".
+ * @param apiKey - Anthropic API key; undefined (and no client) marks the provider unavailable.
+ * @param client - SDK client to use instead of building one; tests pass a fake.
+ * @returns The provider.
+ */
 export function anthropicProvider(model: string, apiKey: string | undefined, client?: AnthropicLike): Provider {
   const price = PRICES[model] ?? PRICES["claude-opus-5-5"]!;
   const info: ProviderInfo = { name: "anthropic", model, usdPer1mIn: price.in, usdPer1mOut: price.out, quality: 10, speedRank: 4 };
@@ -39,6 +47,12 @@ export function anthropicProvider(model: string, apiKey: string | undefined, cli
   return {
     ...info,
     available: Boolean(sdk),
+    /**
+     * Sends one chat request to Claude, with server-side refusal fallback on models that support it.
+     * @param body - OpenAI-shaped chat body.
+     * @param signal - Abort signal.
+     * @returns An OpenAI-shaped JSON response or SSE stream; SDK errors come back as HTTP error responses.
+     */
     async chat(body, signal) {
       const req = toMessagesRequest(body, model);
       const create: Create = FALLBACK_MODELS.includes(model)
@@ -68,12 +82,22 @@ export function anthropicProvider(model: string, apiKey: string | undefined, cli
 
 // ---------- request: OpenAI -> Messages ----------
 
+/**
+ * The text of OpenAI message content (a string, or an array of parts).
+ * @param content - The content.
+ * @returns Its text parts joined, or "".
+ */
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return content.map((p: any) => (p?.type === "text" ? p.text : "")).join("");
   return "";
 }
 
+/**
+ * Converts user content to Claude blocks: text parts, and images given by http(s) URL.
+ * @param content - OpenAI user content.
+ * @returns A string, or an array of Claude content blocks.
+ */
 function userContent(content: unknown): any {
   if (!Array.isArray(content)) return textOf(content);
   return content.flatMap((p: any): any[] => {
@@ -85,9 +109,23 @@ function userContent(content: unknown): any {
   });
 }
 
+/**
+ * Translates an OpenAI chat body into a Claude Messages request.
+ * System messages become the system prompt, tool calls and results become tool_use and tool_result blocks,
+ * a JSON schema becomes an instruction, and reasoning_effort sets the effort (default "low").
+ * @param body - OpenAI-shaped chat body.
+ * @param model - Claude model id.
+ * @returns The Messages API request body.
+ */
 export function toMessagesRequest(body: Record<string, any>, model: string) {
   const system: string[] = [];
   const messages: any[] = [];
+  /**
+   * Adds blocks as a turn, merging with the previous turn when it has the same role.
+   * @param role - "user" or "assistant".
+   * @param blocks - Claude content blocks.
+   * @returns Nothing.
+   */
   const push = (role: "user" | "assistant", blocks: any[]) => {
     const last = messages.at(-1);
     // Merge consecutive same-role turns, e.g. several tool results in a row.
@@ -170,12 +208,23 @@ const FINISH: Record<string, string> = {
   pause_turn: "stop",
 };
 
+/**
+ * Converts Claude usage to OpenAI usage. Cached input tokens count as prompt tokens.
+ * @param u - Claude's usage object.
+ * @returns prompt_tokens, completion_tokens and total_tokens.
+ */
 function usageOf(u: any) {
   const prompt = (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
   const completion = u?.output_tokens ?? 0;
   return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion };
 }
 
+/**
+ * Translates a Claude message into an OpenAI chat.completion. Thinking blocks are left out.
+ * @param msg - The Claude message.
+ * @param model - Model id to report.
+ * @returns The chat completion.
+ */
 export function toChatCompletion(msg: any, model: string) {
   let text = "";
   const toolCalls: any[] = [];
@@ -196,7 +245,12 @@ export function toChatCompletion(msg: any, model: string) {
   };
 }
 
-/** Claude stream events -> OpenAI chat.completion.chunk SSE, ending in usage + [DONE]. */
+/**
+ * Translates Claude stream events into OpenAI chat.completion.chunk SSE, ending with a usage chunk and [DONE].
+ * @param events - Claude's stream events.
+ * @param model - Model id to report.
+ * @returns The SSE byte stream.
+ */
 export function toSseStream(events: AsyncIterable<any>, model: string): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   const created = Math.floor(Date.now() / 1000);
@@ -208,7 +262,17 @@ export function toSseStream(events: AsyncIterable<any>, model: string): Readable
   const toolIndex = new Map<number, number>();
 
   return new ReadableStream<Uint8Array>({
+    /**
+     * Reads every Claude event and writes the matching OpenAI chunks.
+     * @param c - The stream controller.
+     */
     async start(c) {
+      /**
+       * Writes one chunk with a delta.
+       * @param delta - The OpenAI delta (role, content or tool_calls).
+       * @param finishReason - Set on the last chunk, otherwise null.
+       * @returns Nothing.
+       */
       const send = (delta: object, finishReason: string | null = null) =>
         c.enqueue(enc.encode(sseEvent({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finishReason }] })));
       try {

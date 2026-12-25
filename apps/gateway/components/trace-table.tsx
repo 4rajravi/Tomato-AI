@@ -1,5 +1,10 @@
-import { ago, inr, statusPill } from "@/lib/format";
+import { ago, inrMicro, statusPill } from "@/lib/format";
 
+/**
+ * A table of traces linking to each trace's detail page.
+ * @param props.rows - Trace rows from the database.
+ * @returns The table.
+ */
 export function TraceTable({ rows }: { rows: Record<string, any>[] }) {
   return (
     <table>
@@ -14,7 +19,7 @@ export function TraceTable({ rows }: { rows: Record<string, any>[] }) {
             <td className="small">{t.provider ?? "–"}</td>
             <td className="small">{t.cache}</td>
             <td className="num">{t.latency_ms} ms</td>
-            <td className="num">{inr(Number(t.cost_inr_micro) / 1e6)}</td>
+            <td className="num">{inrMicro(t.cost_inr_micro)}</td>
             <td className="small">{(t.request_preview ?? "").slice(0, 120)}{t.error ? <div className="pill bad">{String(t.error).slice(0, 100)}</div> : null}</td>
           </tr>
         ))}

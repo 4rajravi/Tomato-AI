@@ -21,16 +21,25 @@ export interface ProviderInfo {
 export interface Provider extends ProviderInfo {
   /** False when the provider has no API key configured. */
   available: boolean;
-  /** Send an OpenAI-shaped body; returns the raw upstream Response (JSON or SSE). */
+  /**
+   * Sends one chat request to the provider.
+   * @param body - An OpenAI-shaped chat body (the model is filled in by the provider).
+   * @param signal - Aborts the call, e.g. on timeout.
+   * @returns The raw upstream response: JSON, or an SSE stream when body.stream is true.
+   */
   chat(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response>;
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 type Env = Record<string, string | undefined>;
 
-/** Every real provider the gateway knows. */
-export const REAL_PROVIDER_NAMES = ["groq", "gemini", "cerebras", "anthropic"] as const;
-
+/**
+ * Builds every provider the gateway knows: Groq, Gemini, Cerebras, Claude, plus the mock one when enabled.
+ * @param env - Environment variables (API keys, model overrides, MOCK_PROVIDER_ENABLED).
+ * @param fetchImpl - fetch to use; tests pass a fake.
+ * @param anthropicClient - Claude SDK client; tests pass a fake.
+ * @returns The providers. Those without a key have available = false.
+ */
 export function buildProviders(env: Env, fetchImpl: FetchLike = fetch, anthropicClient?: AnthropicLike): Provider[] {
   const list: Provider[] = [
     openAICompatible(
@@ -82,6 +91,14 @@ export function buildProviders(env: Env, fetchImpl: FetchLike = fetch, anthropic
   return list;
 }
 
+/**
+ * One adapter for any OpenAI-compatible chat API (Groq, Gemini, Cerebras).
+ * @param info - Name, model, prices and rankings.
+ * @param baseUrl - The API's base URL, without /chat/completions.
+ * @param apiKey - The API key; undefined marks the provider unavailable.
+ * @param fetchImpl - fetch to use.
+ * @returns The provider.
+ */
 function openAICompatible(
   info: ProviderInfo,
   baseUrl: string,
@@ -91,6 +108,12 @@ function openAICompatible(
   return {
     ...info,
     available: Boolean(apiKey),
+    /**
+     * POSTs the body to {baseUrl}/chat/completions with this provider's model and key.
+     * @param body - OpenAI-shaped chat body.
+     * @param signal - Abort signal.
+     * @returns The upstream response.
+     */
     chat(body, signal) {
       return fetchImpl(`${baseUrl}/chat/completions`, {
         method: "POST",
@@ -103,9 +126,10 @@ function openAICompatible(
 }
 
 /**
- * A fake provider for the load test (G2) and local development. It waits
- * `delayMs`, then answers with a canned reply, streamed or not. It is only
- * used when a caller asks for model "mock"; "auto" never picks it.
+ * A fake provider for the load test (G2) and local development: waits, then sends a canned reply, streamed or not.
+ * Only used when a caller asks for model "mock"; "auto" never picks it.
+ * @param delayMs - How long to wait before answering, standing in for model time.
+ * @returns The provider.
  */
 export function mockProvider(delayMs: number): Provider {
   return {
@@ -116,6 +140,11 @@ export function mockProvider(delayMs: number): Provider {
     quality: 1,
     speedRank: 0,
     available: true,
+    /**
+     * Returns the canned reply after the delay.
+     * @param body - The chat body; only body.stream is read.
+     * @returns A JSON completion, or an SSE stream ending with a usage chunk and [DONE].
+     */
     async chat(body) {
       await new Promise((r) => setTimeout(r, delayMs));
       const words = "This is a canned reply from the Tomato mock provider.".split(" ");
@@ -134,7 +163,16 @@ export function mockProvider(delayMs: number): Provider {
       }
       const enc = new TextEncoder();
       const stream = new ReadableStream<Uint8Array>({
+        /**
+         * Writes all chunks of the canned reply, then closes the stream.
+         * @param c - The stream controller.
+         */
         start(c) {
+          /**
+           * Writes one SSE data line.
+           * @param o - The chunk to send as JSON.
+           * @returns Nothing.
+           */
           const send = (o: unknown) => c.enqueue(enc.encode(`data: ${JSON.stringify(o)}\n\n`));
           words.forEach((w, i) =>
             send({
@@ -156,7 +194,14 @@ export function mockProvider(delayMs: number): Provider {
   };
 }
 
-/** Cost in integer micro-rupees. */
+/**
+ * Cost of one call in millionths of a rupee, from the provider's list prices.
+ * @param p - The provider (its US$ per 1M token prices).
+ * @param promptTokens - Input tokens.
+ * @param completionTokens - Output tokens.
+ * @param usdToInr - Exchange rate.
+ * @returns The cost as a whole number of micro-rupees.
+ */
 export function costInrMicro(p: ProviderInfo, promptTokens: number, completionTokens: number, usdToInr: number): number {
   const usd = (promptTokens * p.usdPer1mIn + completionTokens * p.usdPer1mOut) / 1_000_000;
   return Math.round(usd * usdToInr * 1_000_000);

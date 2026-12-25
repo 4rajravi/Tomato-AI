@@ -3,8 +3,12 @@ import { AGENT_TEAM_ID, drainTraces, getRuntime, recentTraces } from "@tomato/co
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// GET /api/agent/traces?session=sess_... -> the gateway traces of one agent run.
-// Only the agent team's traces are returned, and they hold redacted text only.
+/**
+ * GET /api/agent/traces?session=sess_...: the gateway traces of one agent run.
+ * Only the agent team's traces are returned, and they hold redacted text only.
+ * @param req - The request; its session query parameter picks the run.
+ * @returns {traces: [...]}, newest first.
+ */
 export async function GET(req: Request) {
   const session = new URL(req.url).searchParams.get("session") ?? "";
   if (!/^sess_[\w-]{4,40}$/.test(session)) return Response.json({ traces: [] });

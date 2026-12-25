@@ -4,6 +4,11 @@ import { logout } from "./actions";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Guards every admin page: shows a notice when admin is off, the login form when logged out, else the page with a log-out button.
+ * @param props.children - The admin page.
+ * @returns The page.
+ */
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   if (!adminEnabled()) {
     return (

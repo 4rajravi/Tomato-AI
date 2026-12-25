@@ -10,8 +10,17 @@ const LINKS = [
   ["/agent", "Refund agent"],
 ] as const;
 
+/**
+ * The red header with the site name and links; the current page's link is highlighted.
+ * @returns The header.
+ */
 export function Nav() {
   const path = usePathname();
+  /**
+   * Whether a link is the current page.
+   * @param href - The link.
+   * @returns true for the current page (or a page under it).
+   */
   const active = (href: string) => (href === "/admin" ? path === "/admin" : path.startsWith(href));
   return (
     <header className="top">
