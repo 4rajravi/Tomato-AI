@@ -1,6 +1,6 @@
 import { getRuntime } from "@tomato/core";
 import { CreateKeyForm } from "@/components/forms";
-import { ago, inr } from "@/lib/format";
+import { ago, inrMicro } from "@/lib/format";
 import { setKey, updateTeam } from "../../actions";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +17,7 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
     <main>
       <h1>{team.name}</h1>
       <p className="muted small">
-        {team.id} · spent {inr(spend.inrMicro / 1e6)} and {spend.tokens.toLocaleString()} tokens this month ·{" "}
+        {team.id} · spent {inrMicro(spend.inrMicro)} and {spend.tokens.toLocaleString()} tokens this month ·{" "}
         <a href={`/admin/traces?team=${team.id}`}>traces</a>
       </p>
 

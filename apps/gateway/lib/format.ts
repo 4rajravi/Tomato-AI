@@ -1,4 +1,6 @@
 export const inr = (n: number) => `₹${n < 1 ? n.toFixed(4) : n.toFixed(2)}`;
+/** Money is stored as millionths of a rupee (integers); this formats it. */
+export const inrMicro = (micro: number | string) => inr(Number(micro) / 1e6);
 export const ms = (n: number | null | undefined) => (n === null || n === undefined ? "–" : `${n} ms`);
 export const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
 export const ago = (iso: string | Date) => {

@@ -29,8 +29,6 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 type Env = Record<string, string | undefined>;
 
 /** Every real provider the gateway knows. */
-export const REAL_PROVIDER_NAMES = ["groq", "gemini", "cerebras", "anthropic"] as const;
-
 export function buildProviders(env: Env, fetchImpl: FetchLike = fetch, anthropicClient?: AnthropicLike): Provider[] {
   const list: Provider[] = [
     openAICompatible(

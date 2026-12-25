@@ -93,6 +93,21 @@ export function backoffMs(attempt: number, baseMs: number, retryAfterMs?: number
   return Math.max(retryAfterMs ?? 0, Math.round(Math.random() * exp));
 }
 
+/** The first choice's text, or "" when there is none. */
+function replyText(json: any): string {
+  return String(json?.choices?.[0]?.message?.content ?? "");
+}
+
+/** Token, source and cost fields of a trace for one provider's usage. */
+function usageFields(provider: Provider, usage: Usage, fromProvider: boolean, usdToInr: number) {
+  return {
+    promptTokens: usage.prompt_tokens,
+    completionTokens: usage.completion_tokens,
+    usageSource: (fromProvider ? "provider" : "estimate") as Trace["usageSource"],
+    costInrMicro: costInrMicro(provider, usage.prompt_tokens, usage.completion_tokens, usdToInr),
+  };
+}
+
 function checkLimits(team: Team, rpm: number, check: { requestsThisMinute: number; resetSeconds: number; spend: { inrMicro: number; tokens: number } }) {
   const headers = {
     "x-ratelimit-limit-requests": String(rpm),
@@ -170,6 +185,7 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
     const attempts: Attempt[] = [];
     const breakerEvents: { provider: string; ok: boolean; probe: boolean }[] = [];
     let providerMs = 0;
+    const logAttempt = (p: Provider, a: Omit<Attempt, "provider" | "model">) => attempts.push({ provider: p.name, model: p.model, ...a });
     const lastUser = [...callerMessages].reverse().find((m) => m.role === "user");
     const requestPreview = lastUser ? preview(messageText(lastUser)) : "";
 
@@ -218,8 +234,7 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
         const { hit, embedding } = await deps.cache.lookup(team, key);
         if (hit) {
           const json = cachedResponse(hit, requestId);
-          const content = String(json.choices?.[0]?.message?.content ?? "");
-          deps.defer(finish({ cache: hit.kind, provider: "cache", model: json.model ?? null, responsePreview: preview(content) }));
+          deps.defer(finish({ cache: hit.kind, provider: "cache", model: json.model ?? null, responsePreview: preview(replyText(json)) }));
           return Response.json(json, {
             headers: {
               ...baseHeaders, "x-tomato-cache": hit.kind, "x-tomato-cache-similarity": hit.similarity.toFixed(3),
@@ -284,12 +299,7 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
       let fields: Partial<Trace> = { status: 502, error: out.kind === "ok" ? undefined : out.error };
       if (out.kind === "ok") {
         const j = (await out.res.json()) as any;
-        const u: Usage = j.usage ?? estimateUsage(body, j);
-        fields = {
-          status: 200, promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, usageSource: j.usage ? "provider" : "estimate",
-          costInrMicro: costInrMicro(p, u.prompt_tokens, u.completion_tokens, deps.usdToInr),
-          responsePreview: preview(String(j.choices?.[0]?.message?.content ?? "")),
-        };
+        fields = { status: 200, ...usageFields(p, j.usage ?? estimateUsage(body, j), !!j.usage, deps.usdToInr), responsePreview: preview(replyText(j)) };
       }
       await deps.queue.push({
         requestId: `${requestId}:shadow`, teamId: team.id, keyId: key.id, route: route.route, policy: route.policy,
@@ -301,18 +311,18 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
 
     for (const [i, provider] of route.candidates.entries()) {
       if (!provider.available) {
-        attempts.push({ provider: provider.name, model: provider.model, status: "skipped", error: "no API key configured", latencyMs: 0 });
+        logAttempt(provider, { status: "skipped", error: "no API key configured", latencyMs: 0 });
         continue;
       }
       if (chaos.has(provider.name)) {
         // Chaos: treat the provider as failing, exactly like a real 503.
-        attempts.push({ provider: provider.name, model: provider.model, status: "error", httpStatus: 503, error: "chaos: fail-provider", latencyMs: 0 });
+        logAttempt(provider, { status: "error", httpStatus: 503, error: "chaos: fail-provider", latencyMs: 0 });
         breakerEvents.push({ provider: provider.name, ok: false, probe: false });
         continue;
       }
       const gate = await deps.breaker.check(provider.name);
       if (gate === "open") {
-        attempts.push({ provider: provider.name, model: provider.model, status: "skipped", error: "circuit open", latencyMs: 0 });
+        logAttempt(provider, { status: "skipped", error: "circuit open", latencyMs: 0 });
         continue;
       }
       const probe = gate === "probe";
@@ -330,7 +340,7 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
 
         if (out.kind !== "ok") {
           providerMs += ms;
-          attempts.push({ provider: provider.name, model: provider.model, status: "error", httpStatus: out.status, error: out.error, latencyMs: Math.round(ms) });
+          logAttempt(provider, { status: "error", httpStatus: out.status, error: out.error, latencyMs: Math.round(ms) });
           if (out.kind === "caller") {
             // The caller sent something the provider rejects: pass it back, no fallback.
             deps.defer(finish({ status: out.status, error: out.error }));
@@ -356,15 +366,14 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
 
         if (!stream) {
           providerMs += ms;
-          attempts.push({ provider: provider.name, model: provider.model, status: "ok", httpStatus: 200, latencyMs: Math.round(ms) });
+          logAttempt(provider, { status: "ok", httpStatus: 200, latencyMs: Math.round(ms) });
           let json = (await out.res.json()) as { usage?: Usage; choices?: any[]; [k: string]: unknown };
           for (const c of json.choices ?? []) delete c?.message?.reasoning; // non-standard field some models add
           let usage = json.usage ?? estimateUsage(body, json);
-          let usageSource: Trace["usageSource"] = json.usage ? "provider" : "estimate";
+          let usageFromProvider = !!json.usage;
           const traceFields = () => ({
-            provider: provider.name, model: provider.model, fallback, promptTokens: usage.prompt_tokens,
-            completionTokens: usage.completion_tokens, usageSource,
-            costInrMicro: costInrMicro(provider, usage.prompt_tokens, usage.completion_tokens, deps.usdToInr),
+            provider: provider.name, model: provider.model, fallback,
+            ...usageFields(provider, usage, usageFromProvider, deps.usdToInr),
             responsePreview: preview(String(json.choices?.[0]?.message?.content ?? JSON.stringify(json.choices?.[0]?.message?.tool_calls ?? ""))),
           });
 
@@ -390,11 +399,11 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
                 const fj = (await fixed.res.json()) as typeof json;
                 const fu = fj.usage ?? estimateUsage(body, fj);
                 usage = { prompt_tokens: usage.prompt_tokens + fu.prompt_tokens, completion_tokens: usage.completion_tokens + fu.completion_tokens, total_tokens: usage.total_tokens + fu.total_tokens };
-                if (!fj.usage) usageSource = "estimate";
+                if (!fj.usage) usageFromProvider = false;
                 fixedErrors = checkReply(fj.choices?.[0]?.message?.content, schema);
                 if (!fixedErrors.length) json = { ...fj, usage };
               }
-              attempts.push({ provider: provider.name, model: provider.model, status: fixedErrors.length ? "error" : "ok", httpStatus: 200, error: "schema repair", latencyMs: Math.round(performance.now() - rStart) });
+              logAttempt(provider, { status: fixedErrors.length ? "error" : "ok", httpStatus: 200, error: "schema repair", latencyMs: Math.round(performance.now() - rStart) });
               if (fixedErrors.length) {
                 guardrails.schema = "failed";
                 deps.defer(finish({ ...traceFields(), status: 502, error: `schema invalid after repair: ${fixedErrors[0]}` }));
@@ -416,13 +425,11 @@ export async function handleChatCompletion(req: Request, deps: GatewayDeps): Pro
         deps.defer(new Promise<void>((r) => (resolveDone = r)));
         piped.done.then(async (s) => {
           providerMs += performance.now() - aStart;
-          attempts.push({ provider: provider.name, model: provider.model, status: s.error ? "error" : "ok", httpStatus: 200, error: s.error, latencyMs: Math.round(performance.now() - aStart) });
+          logAttempt(provider, { status: s.error ? "error" : "ok", httpStatus: 200, error: s.error, latencyMs: Math.round(performance.now() - aStart) });
           const usage = s.usage ?? { prompt_tokens: estimateTokens(JSON.stringify(body.messages)), completion_tokens: estimateTokens(s.text), total_tokens: 0 };
           await finish({
             provider: provider.name, model: provider.model, fallback,
-            promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens,
-            usageSource: s.usage ? "provider" : "estimate",
-            costInrMicro: costInrMicro(provider, usage.prompt_tokens, usage.completion_tokens, deps.usdToInr),
+            ...usageFields(provider, usage, !!s.usage, deps.usdToInr),
             ttftMs: s.firstTokenAt === null ? null : Math.round(s.firstTokenAt - t0),
             error: s.error,
             responsePreview: preview(s.text),

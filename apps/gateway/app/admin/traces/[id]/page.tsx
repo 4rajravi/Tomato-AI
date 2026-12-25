@@ -1,5 +1,5 @@
 import { getRuntime, getTrace } from "@tomato/core";
-import { inr, statusPill } from "@/lib/format";
+import { inrMicro, statusPill } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,7 @@ export default async function TraceDetail({ params }: { params: Promise<{ id: st
         <div className="tile"><div className="v">{t.provider_ms} ms</div><div className="l">waiting on providers</div></div>
         <div className="tile"><div className="v">{t.overhead_ms} ms</div><div className="l">gateway overhead</div></div>
         <div className="tile"><div className="v">{t.ttft_ms ?? "–"}</div><div className="l">time to first token (ms)</div></div>
-        <div className="tile"><div className="v">{inr(Number(t.cost_inr_micro) / 1e6)}</div><div className="l">{t.prompt_tokens} in + {t.completion_tokens} out tokens ({t.usage_source})</div></div>
+        <div className="tile"><div className="v">{inrMicro(t.cost_inr_micro)}</div><div className="l">{t.prompt_tokens} in + {t.completion_tokens} out tokens ({t.usage_source})</div></div>
       </div>
       <h2>Routing</h2>
       <p>
