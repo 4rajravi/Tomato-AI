@@ -5,6 +5,11 @@ import { setKey, updateTeam } from "../../actions";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * One team's settings form and its API keys.
+ * @param props.params - id: the team id.
+ * @returns The page.
+ */
 export default async function TeamPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const rt = getRuntime();

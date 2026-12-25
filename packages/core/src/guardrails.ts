@@ -17,7 +17,11 @@ export type PiiCounts = Partial<Record<PiiKind, number>>;
 
 const DEVANAGARI_ZERO = 0x0966;
 
-/** Turns Devanagari digits (०१२३४५६७८९) into ASCII digits; everything else is unchanged. */
+/**
+ * Turns Devanagari digits (०-९) into ASCII digits; everything else is unchanged.
+ * @param text - Any text.
+ * @returns The text with ASCII digits.
+ */
 export function normalizeDigits(text: string): string {
   return text.replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - DEVANAGARI_ZERO));
 }
@@ -36,6 +40,11 @@ const P = [
   [2, 7, 9, 3, 8, 0, 6, 4, 1, 5], [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
 ];
 
+/**
+ * Checks the Verhoeff checksum that every real Aadhaar number passes.
+ * @param digits - A string of digits only.
+ * @returns true if the checksum is valid.
+ */
 export function verhoeffValid(digits: string): boolean {
   let c = 0;
   const rev = digits.split("").reverse();
@@ -56,9 +65,19 @@ export interface Redaction {
   counts: PiiCounts;
 }
 
-/** Replaces PII in one string. Order matters: Aadhaar before phone, since both are digit runs. */
+/**
+ * Replaces PII in one string with [EMAIL], [AADHAAR], [PAN] and [PHONE].
+ * Aadhaar runs before phone, since both are digit runs.
+ * @param input - The text.
+ * @returns The redacted text and how many of each kind were found (the original text when none were).
+ */
 export function redactText(input: string): Redaction {
   const counts: PiiCounts = {};
+  /**
+   * Counts one match of a PII kind.
+   * @param k - The kind found.
+   * @returns The new count.
+   */
   const bump = (k: PiiKind) => (counts[k] = (counts[k] ?? 0) + 1);
   let text = normalizeDigits(input);
   text = text.replace(EMAIL, () => (bump("email"), "[EMAIL]"));
@@ -74,11 +93,21 @@ export function redactText(input: string): Redaction {
   return Object.keys(counts).length ? { text, counts } : { text: input, counts };
 }
 
+/**
+ * Adds the counts in b to a (changes a).
+ * @param a - Running totals.
+ * @param b - Counts to add.
+ * @returns Nothing.
+ */
 function mergeCounts(a: PiiCounts, b: PiiCounts) {
   for (const [k, v] of Object.entries(b)) a[k as PiiKind] = (a[k as PiiKind] ?? 0) + (v ?? 0);
 }
 
-/** Redacts every text part of every message. Returns new messages; the input is not changed. */
+/**
+ * Redacts every text part of every message. The input is not changed.
+ * @param messages - Chat messages as the caller sent them.
+ * @returns New messages with PII replaced, and the total counts per kind.
+ */
 export function redactMessages(messages: ChatMessage[]): { messages: ChatMessage[]; counts: PiiCounts } {
   const counts: PiiCounts = {};
   const out = messages.map((m) => {
@@ -103,19 +132,31 @@ export function redactMessages(messages: ChatMessage[]): { messages: ChatMessage
   return { messages: out, counts };
 }
 
+/**
+ * The plain text of a message, joining the text parts of multi-part content.
+ * @param m - A chat message.
+ * @returns Its text, or "" when it has none (e.g. a tool call).
+ */
 export function messageText(m: ChatMessage): string {
   if (typeof m.content === "string") return m.content;
   if (Array.isArray(m.content)) return m.content.map((p) => (typeof p.text === "string" ? p.text : "")).join(" ");
   return "";
 }
 
+/**
+ * Escapes regex special characters so text can be matched literally.
+ * @param s - The text.
+ * @returns The escaped text.
+ */
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * Returns the first blocked topic mentioned in a user/system message, or null.
- * Matching is case-insensitive on word starts, so "crypto" also catches
- * "cryptocurrency" but not "encrypt". Works for Hindi words too (Unicode-aware).
+ * Finds the first blocked topic mentioned in a user, system or developer message.
+ * Case-insensitive, on word starts: "crypto" catches "cryptocurrency" but not "encrypt". Works for Hindi words too.
  * Assistant and tool messages are not checked: they are not the caller's ask.
+ * @param messages - The chat messages.
+ * @param topics - The team's blocked topics.
+ * @returns The topic that matched, or null.
  */
 export function findBlockedTopic(messages: ChatMessage[], topics: string[]): string | null {
   if (!topics.length) return null;
@@ -140,6 +181,11 @@ export function findBlockedTopic(messages: ChatMessage[], topics: string[]): str
 
 type Schema = Record<string, any>;
 
+/**
+ * JSON Schema type name of a value.
+ * @param v - Any JSON value.
+ * @returns "null", "array", "integer", "number", "string", "boolean" or "object".
+ */
 function typeOf(v: unknown): string {
   if (v === null) return "null";
   if (Array.isArray(v)) return "array";
@@ -147,11 +193,25 @@ function typeOf(v: unknown): string {
   return typeof v;
 }
 
+/**
+ * Whether a value fits a JSON Schema type (an integer also counts as a number).
+ * @param v - The value.
+ * @param t - The schema type name.
+ * @returns true if it fits.
+ */
 function typeMatches(v: unknown, t: string): boolean {
   const actual = typeOf(v);
   return actual === t || (t === "number" && actual === "integer");
 }
 
+/**
+ * Validates a value against the subset of JSON Schema that structured outputs use
+ * (type, properties, required, additionalProperties, items, enum, const, min/max, lengths, anyOf).
+ * @param value - The parsed JSON.
+ * @param schema - The schema.
+ * @param path - Where in the document this value is, for error messages; starts at "$".
+ * @returns Human-readable errors; an empty list means valid.
+ */
 export function validateJson(value: unknown, schema: Schema, path = "$"): string[] {
   if (!schema || typeof schema !== "object") return [];
   const errors: string[] = [];
@@ -195,7 +255,11 @@ export function validateJson(value: unknown, schema: Schema, path = "$"): string
   return errors;
 }
 
-/** Parses a model reply as JSON, tolerating ```json fences. Returns errors when it is not JSON. */
+/**
+ * Parses a model reply as JSON, tolerating ```json fences around it.
+ * @param content - The reply text.
+ * @returns {value} when it parsed, or {error} when it is not JSON.
+ */
 export function parseModelJson(content: string): { value?: unknown; error?: string } {
   const stripped = content.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
   try {
@@ -205,14 +269,23 @@ export function parseModelJson(content: string): { value?: unknown; error?: stri
   }
 }
 
-/** The schema from response_format, if the caller asked for json_schema output. */
+/**
+ * Gets the JSON schema the caller asked for, if any.
+ * @param responseFormat - The request's response_format field.
+ * @returns The schema for json_schema output ({} when none was given), or null for any other format.
+ */
 export function requestedSchema(responseFormat: unknown): Schema | null {
   const rf = responseFormat as { type?: string; json_schema?: { schema?: Schema } } | undefined;
   if (rf?.type !== "json_schema") return null;
   return rf.json_schema?.schema ?? {};
 }
 
-/** Checks a reply against the schema: parse errors and schema errors together. */
+/**
+ * Checks a reply against a schema: parse errors and schema errors together.
+ * @param content - The model's reply text.
+ * @param schema - The schema it must match.
+ * @returns The errors; empty means the reply is valid.
+ */
 export function checkReply(content: string | null | undefined, schema: Schema): string[] {
   const parsed = parseModelJson(content ?? "");
   if (parsed.error) return [parsed.error];

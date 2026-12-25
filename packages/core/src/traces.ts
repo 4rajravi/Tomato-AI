@@ -15,6 +15,11 @@ import type { Trace } from "./types";
 
 const BATCH = 500;
 
+/**
+ * Turns a trace into a row for the traces table (snake_case columns).
+ * @param t - The trace.
+ * @returns The row object.
+ */
 function toRow(t: Trace) {
   return {
     request_id: t.requestId, team_id: t.teamId, key_id: t.keyId, session_id: t.sessionId ?? null,
@@ -28,7 +33,14 @@ function toRow(t: Trace) {
   };
 }
 
-/** Moves queued traces into Postgres. Returns how many were written. */
+/**
+ * Moves queued traces into Postgres in batches of up to 500, one INSERT per batch.
+ * Takes the drain lock first and always releases it, even if an INSERT fails.
+ * @param queue - The trace queue.
+ * @param db - The database.
+ * @param maxBatches - The most batches to move in one call.
+ * @returns How many traces were written (0 if another instance holds the lock).
+ */
 export async function drainTraces(queue: TraceQueue, db: Db, maxBatches = 4): Promise<number> {
   if (!(await queue.lock(15_000))) return 0; // another instance is draining
   let total = 0;
@@ -53,7 +65,13 @@ export async function drainTraces(queue: TraceQueue, db: Db, maxBatches = 4): Pr
 }
 
 const G = globalThis as unknown as { __tomatoLastDrain?: number };
-/** Called after each request: drains at most every 5 s per instance. */
+/**
+ * Called after each request: starts a drain at most every 5 s per instance.
+ * @param queue - The trace queue.
+ * @param db - The database.
+ * @param now - Current time in ms.
+ * @returns The drain's promise (errors are logged, never thrown), or null when it is too soon.
+ */
 export function maybeDrain(queue: TraceQueue, db: Db, now = Date.now()): Promise<unknown> | null {
   if (now - (G.__tomatoLastDrain ?? 0) < 5_000) return null;
   G.__tomatoLastDrain = now;
@@ -78,7 +96,13 @@ export interface Overview {
   fallbacks: number;
 }
 
-/** Headline numbers for the last `hours`. Shadow copies are left out: callers never saw them. */
+/**
+ * Headline numbers for the dashboard. Shadow copies are left out: callers never saw them.
+ * @param db - The database.
+ * @param hours - How far back to look.
+ * @param teamId - Only this team, or all teams when left out.
+ * @returns Requests, errors, error rate, latency and overhead percentiles, time to first token, spend, tokens, cache hits and fallbacks.
+ */
 export async function overview(db: Db, hours = 24, teamId?: string): Promise<Overview> {
   const [r] = await db.query(
     `SELECT count(*)                                             AS requests,
@@ -97,6 +121,11 @@ export async function overview(db: Db, hours = 24, teamId?: string): Promise<Ove
     [hours, teamId ?? null],
   );
   const n = Number(r?.requests ?? 0);
+  /**
+   * Rounds a database number, keeping null for "no data".
+   * @param v - The value from the row.
+   * @returns The rounded number, or null.
+   */
   const num = (v: unknown) => (v === null || v === undefined ? null : Math.round(Number(v)));
   return {
     requests: n,
@@ -115,6 +144,12 @@ export async function overview(db: Db, hours = 24, teamId?: string): Promise<Ove
   };
 }
 
+/**
+ * Requests, errors, tokens and spend per team, biggest spender first.
+ * @param db - The database.
+ * @param hours - How far back to look.
+ * @returns One row per team that had traffic.
+ */
 export async function spendByTeam(db: Db, hours = 24) {
   const rows = await db.query(
     `SELECT tr.team_id, coalesce(t.name, tr.team_id) AS name, count(*) AS requests,
@@ -128,6 +163,12 @@ export async function spendByTeam(db: Db, hours = 24) {
   return rows.map((r) => ({ teamId: r.team_id as string, name: r.name as string, requests: Number(r.requests), spendInr: Number(r.cost ?? 0) / 1e6, tokens: Number(r.tokens ?? 0), errors: Number(r.errors) }));
 }
 
+/**
+ * Requests, errors, latency p50/p95 and spend per provider.
+ * @param db - The database.
+ * @param hours - How far back to look.
+ * @returns One row per provider that served traffic.
+ */
 export async function byProvider(db: Db, hours = 24) {
   const rows = await db.query(
     `SELECT coalesce(provider, '(none)') AS provider, count(*) AS requests,
@@ -142,7 +183,13 @@ export async function byProvider(db: Db, hours = 24) {
   return rows.map((r) => ({ provider: r.provider as string, requests: Number(r.requests), errors: Number(r.errors), p50Ms: Math.round(Number(r.p50 ?? 0)), p95Ms: Math.round(Number(r.p95 ?? 0)), spendInr: Number(r.cost ?? 0) / 1e6 }));
 }
 
-/** Requests per time bucket, for the dashboard's chart. Empty buckets are filled with zeros. */
+/**
+ * Requests per time bucket, for the dashboard chart. Empty buckets are filled with zeros.
+ * @param db - The database.
+ * @param hours - How far back to look.
+ * @param bucketSeconds - Width of each bucket.
+ * @returns One entry per bucket, oldest first: start time, requests, errors and latency p95.
+ */
 export async function timeline(db: Db, hours = 24, bucketSeconds = 1800) {
   const rows = await db.query(
     `SELECT to_timestamp(floor(extract(epoch FROM created_at) / $2) * $2) AS bucket,
@@ -170,6 +217,12 @@ export interface TraceFilter {
   errorsOnly?: boolean;
 }
 
+/**
+ * The newest traces, optionally filtered.
+ * @param db - The database.
+ * @param f - Filters: team, session, errors only, and how many to return (default 50).
+ * @returns Trace rows, newest first.
+ */
 export async function recentTraces(db: Db, f: TraceFilter = {}) {
   return db.query(
     `SELECT * FROM traces
@@ -179,12 +232,23 @@ export async function recentTraces(db: Db, f: TraceFilter = {}) {
   );
 }
 
+/**
+ * Reads one trace.
+ * @param db - The database.
+ * @param requestId - The request id.
+ * @returns The trace row, or null.
+ */
 export async function getTrace(db: Db, requestId: string) {
   const rows = await db.query(`SELECT * FROM traces WHERE request_id = $1`, [requestId]);
   return rows[0] ?? null;
 }
 
-/** Shadow comparisons (G3): each shadow trace (id "<request>:shadow") next to the real answer it copied. */
+/**
+ * Shadow traffic (G3): each shadow trace next to the real answer it copied.
+ * @param db - The database.
+ * @param limit - The most rows to return.
+ * @returns Rows with both providers' latency, cost and answer, newest first.
+ */
 export async function shadowComparisons(db: Db, limit = 20) {
   return db.query(
     `SELECT s.request_id, p.request_id AS primary_id, s.provider AS shadow_provider, s.latency_ms AS shadow_ms, s.status AS shadow_status,

@@ -8,13 +8,29 @@ import type { Store } from "./store";
 
 const DEFAULT_RPM = 60;
 
+/**
+ * Whether the grader test hooks are switched on.
+ * @param env - Environment variables.
+ * @returns true when EVAL_HOOKS_ENABLED is "true".
+ */
 function hooksEnabled(env: Record<string, string | undefined>) {
   return env.EVAL_HOOKS_ENABLED === "true";
 }
 
+/**
+ * A 404 response, used when the hooks are switched off.
+ * @returns The response.
+ */
 const notFound = () => errorResponse(new GatewayError(404, "Not found.", "invalid_request_error", "not_found"));
 
-/** POST /api/eval/team  body: optional {rpm, budget_inr, blocked_topics}  ->  {api_key} */
+/**
+ * POST /api/eval/team: creates a team with one API key, for the graders' tests.
+ * Body (all optional): {rpm, budget_inr, blocked_topics}.
+ * @param req - The request.
+ * @param store - Where the team and key are saved.
+ * @param env - Environment variables (checks EVAL_HOOKS_ENABLED).
+ * @returns 201 with {api_key, team_id}; 400 for a bad body; 404 when hooks are off.
+ */
 export async function handleEvalTeam(req: Request, store: Store, env: Record<string, string | undefined>): Promise<Response> {
   if (!hooksEnabled(env)) return notFound();
   let body: Record<string, unknown> = {};
@@ -57,9 +73,11 @@ export async function handleEvalTeam(req: Request, store: Store, env: Record<str
 }
 
 /**
- * GET /api/eval/providers  ->  {providers: [...]}: the names X-Tomato-Chaos accepts.
- * Lists the real providers that are configured (have a key), since only those
- * can actually serve traffic. The mock provider is never listed.
+ * GET /api/eval/providers: the provider names X-Tomato-Chaos accepts.
+ * Lists the real providers that have a key; the mock provider is never listed.
+ * @param env - Environment variables (checks EVAL_HOOKS_ENABLED).
+ * @param providers - All providers the gateway knows.
+ * @returns 200 with {providers: [...]}, or 404 when hooks are off.
  */
 export function handleEvalProviders(env: Record<string, string | undefined>, providers: Provider[]): Response {
   if (!hooksEnabled(env)) return notFound();

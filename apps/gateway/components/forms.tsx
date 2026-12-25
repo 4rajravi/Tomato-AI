@@ -6,6 +6,10 @@ import { createKey, createTeam, login } from "@/app/admin/actions";
 // Small client components for forms whose result must be shown once
 // (a new API key is displayed a single time and never stored in plain text).
 
+/**
+ * The admin password form.
+ * @returns The form.
+ */
 export function LoginForm() {
   const [state, action, pending] = useActionState(login, null);
   return (
@@ -17,6 +21,11 @@ export function LoginForm() {
   );
 }
 
+/**
+ * Shows a new API key once, with a warning to copy it now.
+ * @param props.k - The key.
+ * @returns The key box.
+ */
 function ShowKey({ k }: { k: string }) {
   return (
     <div className="key">
@@ -27,6 +36,10 @@ function ShowKey({ k }: { k: string }) {
   );
 }
 
+/**
+ * The New team form; shows the first key after creating.
+ * @returns The form.
+ */
 export function CreateTeamForm() {
   const [state, action, pending] = useActionState(createTeam, null);
   return (
@@ -56,6 +69,11 @@ export function CreateTeamForm() {
   );
 }
 
+/**
+ * The form that adds another key to a team.
+ * @param props.teamId - The team.
+ * @returns The form.
+ */
 export function CreateKeyForm({ teamId }: { teamId: string }) {
   const [state, action, pending] = useActionState(createKey, null);
   return (

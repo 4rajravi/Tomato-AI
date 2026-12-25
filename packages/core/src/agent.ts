@@ -71,10 +71,19 @@ export interface AgentResult {
   steps: AgentStep[];
 }
 
+/** How the agent calls the gateway: takes a chat body, returns the gateway's HTTP response. */
 export type GatewayCall = (body: Record<string, unknown>) => Promise<Response>;
 
 const MAX_TURNS = 6;
 
+/**
+ * Runs one of the agent's tools against the mock shop.
+ * @param db - The database with orders and refunds.
+ * @param name - Tool name: lookup_order, check_refund_eligibility or issue_refund.
+ * @param args - The tool's arguments as the model sent them.
+ * @param sessionId - The chat session, saved with any refund.
+ * @returns The tool's result (sent back to the model as JSON), or {error} for an unknown tool.
+ */
 export async function runTool(db: Db, name: string, args: any, sessionId: string): Promise<unknown> {
   switch (name) {
     case "lookup_order":
@@ -88,6 +97,14 @@ export async function runTool(db: Db, name: string, args: any, sessionId: string
   }
 }
 
+/**
+ * Runs the refund agent's tool loop for one customer message, at most 6 model turns.
+ * @param db - The database with orders and refunds.
+ * @param history - The conversation so far, without the system prompt, ending with the new customer message.
+ * @param sessionId - Groups all the agent's gateway calls into one trace session.
+ * @param call - Sends a chat body to the gateway.
+ * @returns The reply text, the updated conversation and every step taken (tool calls and which provider answered).
+ */
 export async function runRefundAgent(db: Db, history: ChatMessage[], sessionId: string, call: GatewayCall): Promise<AgentResult> {
   const messages: ChatMessage[] = [{ role: "system", content: AGENT_SYSTEM_PROMPT }, ...history];
   const steps: AgentStep[] = [];

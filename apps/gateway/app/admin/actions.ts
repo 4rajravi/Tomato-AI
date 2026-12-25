@@ -11,7 +11,20 @@ import { COOKIE, passwordMatches, requireAdmin, sessionToken } from "@/lib/admin
 // first. Changes that affect live traffic bump the config version, so every
 // gateway instance picks them up on its next request (no deploy).
 
+/**
+ * Reads a form field as trimmed text.
+ * @param f - The form.
+ * @param k - Field name.
+ * @returns The text, or "".
+ */
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
+/**
+ * Reads an optional non-negative number from a form.
+ * @param f - The form.
+ * @param k - Field name.
+ * @returns The number, or null when blank.
+ * @throws Error when it is not a non-negative number.
+ */
 const numOrNull = (f: FormData, k: string) => {
   const v = str(f, k);
   if (v === "") return null;
@@ -20,17 +33,33 @@ const numOrNull = (f: FormData, k: string) => {
   return n;
 };
 
+/**
+ * Checks the admin password and sets the session cookie for 12 hours.
+ * @param _ - Previous form state (unused).
+ * @param f - The login form (password).
+ * @returns {error} on a wrong password; on success it redirects to /admin.
+ */
 export async function login(_: unknown, f: FormData) {
   if (!passwordMatches(String(f.get("password") ?? ""))) return { error: "Wrong password." };
   (await cookies()).set(COOKIE, sessionToken(), { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 12 });
   redirect("/admin");
 }
 
+/**
+ * Deletes the session cookie and returns to the login page.
+ * @returns Nothing (redirects).
+ */
 export async function logout() {
   (await cookies()).delete(COOKIE);
   redirect("/admin");
 }
 
+/**
+ * Creates a team and its first API key from the New team form.
+ * @param _ - Previous form state (unused).
+ * @param f - Name, rpm, monthly budget and policy.
+ * @returns The new key (shown once) and team id, or {error}.
+ */
 export async function createTeam(_: unknown, f: FormData): Promise<{ key?: string; teamId?: string; error?: string }> {
   await requireAdmin();
   try {
@@ -51,6 +80,11 @@ export async function createTeam(_: unknown, f: FormData): Promise<{ key?: strin
   }
 }
 
+/**
+ * Saves a team's settings, then bumps the config version so every instance uses them on the next request.
+ * @param f - The team settings form.
+ * @returns Nothing.
+ */
 export async function updateTeam(f: FormData) {
   await requireAdmin();
   const rt = getRuntime();
@@ -77,6 +111,12 @@ export async function updateTeam(f: FormData) {
   revalidatePath(`/admin/teams/${id}`);
 }
 
+/**
+ * Adds another API key to a team.
+ * @param _ - Previous form state (unused).
+ * @param f - Team id and rpm.
+ * @returns The new key (shown once).
+ */
 export async function createKey(_: unknown, f: FormData): Promise<{ key?: string; error?: string }> {
   await requireAdmin();
   const teamId = str(f, "team_id");
@@ -87,6 +127,11 @@ export async function createKey(_: unknown, f: FormData): Promise<{ key?: string
   return { key: k.key };
 }
 
+/**
+ * Changes a key's rpm or revokes it; bumps the config version so a revoked key stops working everywhere at once.
+ * @param f - Key id, team id, rpm and/or status.
+ * @returns Nothing.
+ */
 export async function setKey(f: FormData) {
   await requireAdmin();
   const rt = getRuntime();
@@ -101,24 +146,43 @@ export async function setKey(f: FormData) {
 
 // ---- prompts and evals
 
+/**
+ * Creates a prompt with v1 live.
+ * @param f - Id, description, template and notes.
+ * @returns Nothing.
+ */
 export async function createPrompt(f: FormData) {
   await requireAdmin();
   await getRuntime().prompts.create(str(f, "id"), String(f.get("template") ?? ""), str(f, "description"), str(f, "notes"));
   revalidatePath("/admin/prompts");
 }
 
+/**
+ * Adds a new version to a prompt (not live until promoted).
+ * @param f - Prompt id, template and notes.
+ * @returns Nothing.
+ */
 export async function addVersion(f: FormData) {
   await requireAdmin();
   await getRuntime().prompts.addVersion(str(f, "id"), String(f.get("template") ?? ""), str(f, "notes"));
   revalidatePath("/admin/prompts");
 }
 
+/**
+ * Makes a prompt version live for every caller, with no deploy.
+ * @param f - Prompt id and version.
+ * @returns Nothing.
+ */
 export async function promote(f: FormData) {
   await requireAdmin();
   await getRuntime().prompts.promote(str(f, "id"), Number(str(f, "version")));
   revalidatePath("/admin/prompts");
 }
 
+/**
+ * Creates the demo prompt and dataset if they are missing.
+ * @returns Nothing.
+ */
 export async function loadDemo() {
   await requireAdmin();
   const rt = getRuntime();
@@ -126,6 +190,12 @@ export async function loadDemo() {
   revalidatePath("/admin/prompts");
 }
 
+/**
+ * Starts an eval run in the background.
+ * @param f - Prompt id, dataset id, and the versions and models ticked.
+ * @returns Nothing.
+ * @throws Error when no version or no model is ticked.
+ */
 export async function startEval(f: FormData) {
   await requireAdmin();
   const versions = f.getAll("versions").map(Number).filter(Boolean);
@@ -136,6 +206,10 @@ export async function startEval(f: FormData) {
   revalidatePath("/admin/prompts");
 }
 
+/**
+ * Reloads the refund agent's demo orders and clears refunds.
+ * @returns Nothing.
+ */
 export async function resetShop() {
   await requireAdmin();
   await seedShop(getRuntime().db);

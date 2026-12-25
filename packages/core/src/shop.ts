@@ -12,8 +12,17 @@ export const HUMAN_REVIEW_ABOVE_INR = 5000;
 
 const DAY = 86_400_000;
 
-/** Demo orders. Dates are relative to when the demo data is (re)loaded. */
+/**
+ * The 8 demo orders. Dates are relative to when the demo data is loaded.
+ * @param now - Current time in ms.
+ * @returns The orders.
+ */
 function demoOrders(now: number) {
+  /**
+   * A date some days before now.
+   * @param days - Days ago.
+   * @returns ISO date-time.
+   */
   const d = (days: number) => new Date(now - days * DAY).toISOString();
   return [
     { id: "ORD-1001", customer: "Asha Verma", item: "Mixer grinder 750W", amount: 3499, status: "delivered", ordered: d(12), delivered: d(8), refunded: 0 },
@@ -27,7 +36,12 @@ function demoOrders(now: number) {
   ];
 }
 
-/** (Re)loads the demo orders and clears refunds. Safe to run any time. */
+/**
+ * (Re)loads the demo orders and clears refunds. Safe to run any time.
+ * @param db - The database.
+ * @param now - Current time in ms; order dates are relative to it.
+ * @returns Nothing.
+ */
 export async function seedShop(db: Db, now = Date.now()): Promise<void> {
   await db.query(`DELETE FROM refunds`);
   for (const o of demoOrders(now)) {
@@ -40,6 +54,11 @@ export async function seedShop(db: Db, now = Date.now()): Promise<void> {
   }
 }
 
+/**
+ * Loads the demo orders if the orders table is empty.
+ * @param db - The database.
+ * @returns Nothing.
+ */
 async function ensureShop(db: Db) {
   const [r] = await db.query(`SELECT count(*) AS n FROM orders`);
   if (Number(r?.n ?? 0) === 0) await seedShop(db);
@@ -56,6 +75,12 @@ export interface Order {
   refundedInr: number;
 }
 
+/**
+ * Reads an order.
+ * @param db - The database.
+ * @param orderId - Order id such as "ORD-1001" (case and spaces are ignored).
+ * @returns The order, or null when not found.
+ */
 export async function lookupOrder(db: Db, orderId: string): Promise<Order | null> {
   await ensureShop(db);
   const rows = await db.query(`SELECT * FROM orders WHERE id = $1`, [String(orderId).trim().toUpperCase()]);
@@ -75,7 +100,12 @@ export interface Eligibility {
   needsHuman?: boolean;
 }
 
-/** The refund rules, in one place. */
+/**
+ * The refund rules, in one place: delivered, within 30 days, not fully refunded, and at most ₹5000 without a human.
+ * @param o - The order, or null.
+ * @param now - Current time in ms.
+ * @returns Whether it can be refunded, the most that can be refunded, the reason, and whether a human must review it.
+ */
 export function eligibility(o: Order | null, now = Date.now()): Eligibility {
   if (!o) return { eligible: false, maxRefundInr: 0, reason: "Order not found." };
   const remaining = Math.max(0, o.amountInr - o.refundedInr);
@@ -90,10 +120,26 @@ export function eligibility(o: Order | null, now = Date.now()): Eligibility {
   return { eligible: true, maxRefundInr: remaining, reason: `Delivered ${days} days ago, within the ${REFUND_WINDOW_DAYS}-day window.` };
 }
 
+/**
+ * Looks up an order and applies the refund rules.
+ * @param db - The database.
+ * @param orderId - The order id.
+ * @returns The order id with the eligibility result.
+ */
 export async function checkRefundEligibility(db: Db, orderId: string): Promise<Eligibility & { orderId: string }> {
   return { orderId, ...eligibility(await lookupOrder(db, orderId)) };
 }
 
+/**
+ * Refunds an order after checking the rules again, so the model cannot pay out what the rules do not allow.
+ * The UPDATE re-checks the remaining amount, so two racing refunds cannot both pass.
+ * @param db - The database.
+ * @param orderId - The order id.
+ * @param amountInr - Amount in rupees (rounded to paise).
+ * @param reason - Why, as the agent wrote it (kept up to 300 characters).
+ * @param sessionId - The chat session, if any.
+ * @returns {ok: true, refundId, orderId, amountInr}, or {ok: false, error}.
+ */
 export async function issueRefund(db: Db, orderId: string, amountInr: number, reason: string, sessionId?: string) {
   const order = await lookupOrder(db, orderId);
   const e = eligibility(order);
@@ -112,12 +158,23 @@ export async function issueRefund(db: Db, orderId: string, amountInr: number, re
   return { ok: true, refundId: id, orderId: order!.id, amountInr: amount };
 }
 
+/**
+ * Lists every order, for the agent page.
+ * @param db - The database.
+ * @returns The orders, by id.
+ */
 export async function listOrders(db: Db) {
   await ensureShop(db);
   const rows = await db.query(`SELECT id FROM orders ORDER BY id`);
   return Promise.all(rows.map((r) => lookupOrder(db, r.id))) as Promise<Order[]>;
 }
 
+/**
+ * The newest refunds.
+ * @param db - The database.
+ * @param limit - The most to return.
+ * @returns Refund rows, newest first.
+ */
 export async function listRefunds(db: Db, limit = 20) {
   return db.query(`SELECT * FROM refunds ORDER BY created_at DESC LIMIT $1`, [limit]);
 }
@@ -129,10 +186,21 @@ export async function listRefunds(db: Db, limit = 20) {
 
 export const AGENT_TEAM_ID = "team_refund_agent";
 
+/**
+ * The refund agent's gateway API key, derived from a server secret so it is never stored.
+ * @param secret - AGENT_SECRET (or ADMIN_PASSWORD).
+ * @returns The key.
+ */
 export function agentKey(secret: string): string {
   return "tmt_agent_" + createHmac("sha256", secret).update("refund-agent").digest("base64url");
 }
 
+/**
+ * Creates the refund agent's team and key if missing, and refreshes the key hash if the secret changed.
+ * @param db - The database.
+ * @param secret - The server secret the key is derived from.
+ * @returns The agent's API key.
+ */
 export async function ensureAgentTeam(db: Db, secret: string): Promise<string> {
   const key = agentKey(secret);
   await db.query(

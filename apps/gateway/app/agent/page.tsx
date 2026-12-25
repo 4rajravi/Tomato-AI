@@ -18,6 +18,10 @@ const EXAMPLES = [
   "I want my money back for the TV, order ORD-1005.",
 ];
 
+/**
+ * The refund agent page: chat on the left, the gateway traces of the chat and the orders table on the right.
+ * @returns The page.
+ */
 export default function AgentPage() {
   const [history, setHistory] = useState<Msg[]>([]);
   const [turns, setTurns] = useState<{ user: string; reply: string; steps: Step[] }[]>([]);
@@ -28,10 +32,24 @@ export default function AgentPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [error, setError] = useState<string | null>(null);
 
+  /**
+   * Reloads the orders table.
+   * @returns A promise that resolves when it is updated.
+   */
   const loadOrders = () => fetch("/api/agent").then((r) => r.json()).then((j) => setOrders(j.orders ?? []));
+  /**
+   * Loads the gateway traces of one chat session.
+   * @param s - The session id.
+   * @returns A promise that resolves when they are shown.
+   */
   const loadTraces = (s: string) => fetch(`/api/agent/traces?session=${s}`).then((r) => r.json()).then((j) => setTraces(j.traces ?? []));
   useEffect(() => void loadOrders(), []);
 
+  /**
+   * Sends a customer message to the agent and shows the reply, the steps and the traces.
+   * @param text - The message.
+   * @returns Nothing.
+   */
   async function send(text: string) {
     if (!text.trim() || busy) return;
     setBusy(true);
@@ -53,6 +71,10 @@ export default function AgentPage() {
     }
   }
 
+  /**
+   * Reloads the demo orders and clears the chat.
+   * @returns Nothing.
+   */
   async function reset() {
     await fetch("/api/agent/reset", { method: "POST" });
     setHistory([]);

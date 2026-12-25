@@ -5,9 +5,12 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-// POST /api/agent  {messages, session_id?}  ->  {reply, messages, steps, session_id}
-// Runs the refund agent. It calls this deployment's own /v1/chat/completions
-// over HTTP with the agent team's key, exactly like an outside client would.
+/**
+ * POST /api/agent: runs the refund agent for one customer message.
+ * The agent calls this deployment's own /v1/chat/completions over HTTP with its team key, like any outside client.
+ * @param req - {messages, session_id?}; messages must end with a user message.
+ * @returns {reply, messages, steps, session_id}; 400 for a bad body, 503 when no agent secret is set.
+ */
 export async function POST(req: Request) {
   const secret = agentSecret();
   if (!secret) return Response.json({ error: "Set AGENT_SECRET (or ADMIN_PASSWORD) to turn the agent on." }, { status: 503 });
@@ -20,6 +23,11 @@ export async function POST(req: Request) {
   const sessionId = /^sess_[\w-]{4,40}$/.test(body?.session_id ?? "") ? body!.session_id! : newId("sess");
   const key = await agentGatewayKey(secret);
   const base = process.env.AGENT_GATEWAY_URL ?? new URL(req.url).origin;
+  /**
+   * Sends one chat body to the gateway as the agent.
+   * @param b - The chat body.
+   * @returns The gateway's response.
+   */
   const call = (b: Record<string, unknown>) =>
     fetch(`${base}/v1/chat/completions`, {
       method: "POST",
@@ -31,7 +39,10 @@ export async function POST(req: Request) {
   return Response.json({ ...result, session_id: sessionId });
 }
 
-// GET /api/agent -> the demo orders and the latest refunds, for the agent page.
+/**
+ * GET /api/agent: the demo orders and the latest refunds, for the agent page.
+ * @returns {orders, refunds}.
+ */
 export async function GET() {
   const db = getRuntime().db;
   const [orders, refunds] = await Promise.all([listOrders(db), listRefunds(db, 10)]);

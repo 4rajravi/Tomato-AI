@@ -5,6 +5,13 @@ import type { Store } from "./store";
 
 // GET /v1/usage: a team's month-to-date spend and tokens, read with its own key.
 // Lets a team (or a grader) check that our accounting matches provider usage.
+/**
+ * GET /v1/usage: the caller's team's month-to-date spend and tokens, read with its own key.
+ * @param req - The request (its Authorization header).
+ * @param store - Keys and teams.
+ * @param limits - Where spend is counted.
+ * @returns 200 with spend, tokens and budgets, or an error response such as 401.
+ */
 export async function handleUsage(req: Request, store: Store, limits: Limits): Promise<Response> {
   try {
     const { team } = await authenticate(req, store);

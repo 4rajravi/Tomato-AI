@@ -1,5 +1,10 @@
 import { ago, inrMicro, statusPill } from "@/lib/format";
 
+/**
+ * A table of traces linking to each trace's detail page.
+ * @param props.rows - Trace rows from the database.
+ * @returns The table.
+ */
 export function TraceTable({ rows }: { rows: Record<string, any>[] }) {
   return (
     <table>

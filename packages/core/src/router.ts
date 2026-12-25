@@ -20,6 +20,12 @@ export interface Route {
   pinned: boolean;
 }
 
+/**
+ * Sorts providers for a routing policy.
+ * @param policy - "cheapest" (by price), "fastest" (by speed rank) or "quality" (by quality score).
+ * @param providers - The providers to sort; the list passed in is not changed.
+ * @returns A new list, best first.
+ */
 export function orderByPolicy(policy: PolicyName, providers: Provider[]): Provider[] {
   const list = [...providers];
   switch (policy) {
@@ -32,6 +38,13 @@ export function orderByPolicy(policy: PolicyName, providers: Provider[]): Provid
   }
 }
 
+/**
+ * Turns the model a caller sent into the ordered list of providers to try.
+ * @param model - The request's model: a policy name, a provider name (optionally "groq/..."), "mock", or anything else (e.g. "auto").
+ * @param team - The caller's team (its default policy).
+ * @param providers - All providers.
+ * @returns The route name, the policy used, the candidates in order, and whether the caller pinned it.
+ */
 export function resolveRoute(model: string, team: Team, providers: Provider[]): Route {
   const real = providers.filter((p) => p.name !== "mock");
   const name = (model ?? "").trim().toLowerCase();

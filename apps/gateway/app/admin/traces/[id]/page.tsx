@@ -3,6 +3,11 @@ import { inrMicro, statusPill } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * One trace in full: numbers, attempts, guardrails and the redacted request and reply.
+ * @param props.params - id: the request id.
+ * @returns The page.
+ */
 export default async function TraceDetail({ params }: { params: Promise<{ id: string }> }) {
   const id = decodeURIComponent((await params).id);
   const t = await getTrace(getRuntime().db, id);

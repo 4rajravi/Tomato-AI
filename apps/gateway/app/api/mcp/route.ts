@@ -33,6 +33,13 @@ const TOOLS = [
   },
 ];
 
+/**
+ * Runs one MCP tool. Drains queued traces first so answers are current.
+ * @param name - spend_by_team, top_team_yesterday, gateway_overview or recent_errors.
+ * @param args - The tool's arguments (hours, limit).
+ * @returns The tool's data.
+ * @throws Error with JSON-RPC code -32602 for an unknown tool.
+ */
 async function callTool(name: string, args: Record<string, any>) {
   const rt = getRuntime();
   await drainTraces(rt.queue, rt.db).catch(() => 0);
@@ -63,6 +70,12 @@ async function callTool(name: string, args: Record<string, any>) {
 
 type RpcRequest = { jsonrpc: "2.0"; id?: string | number | null; method: string; params?: any };
 
+/**
+ * Answers one JSON-RPC request: initialize, ping, tools/list or tools/call.
+ * @param msg - The request.
+ * @returns The JSON-RPC result.
+ * @throws Error with code -32601 for an unknown method.
+ */
 async function handle(msg: RpcRequest) {
   switch (msg.method) {
     case "initialize":
@@ -89,6 +102,11 @@ async function handle(msg: RpcRequest) {
   }
 }
 
+/**
+ * POST /api/mcp: the MCP server (JSON-RPC over HTTP). Needs the admin password as a bearer token or the admin cookie.
+ * @param req - One JSON-RPC message or a batch.
+ * @returns The JSON-RPC reply (or replies), 202 when only notifications were sent, or 401.
+ */
 export async function POST(req: Request) {
   if (!(await isAdminRequest(req))) return Response.json({ error: "unauthorized" }, { status: 401, headers: { "www-authenticate": "Bearer" } });
   const body = (await req.json().catch(() => null)) as RpcRequest | RpcRequest[] | null;
@@ -107,6 +125,10 @@ export async function POST(req: Request) {
   return Response.json(Array.isArray(body) ? out : out[0]);
 }
 
+/**
+ * GET /api/mcp: not supported, since this server has no event stream.
+ * @returns 405.
+ */
 export function GET() {
   return new Response("This MCP server only answers POST (no server-sent stream).", { status: 405, headers: { allow: "POST" } });
 }

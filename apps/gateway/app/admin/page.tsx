@@ -7,8 +7,11 @@ export const dynamic = "force-dynamic";
 const WINDOWS = { "1": "last hour", "24": "last 24 h", "168": "last 7 days" } as const;
 const BUCKET_S: Record<number, number> = { 1: 120, 24: 1800, 168: 4 * 3600 };
 
-// The dashboard (M7). Opening it first drains any queued traces from Redis into
-// Postgres, so the numbers are current; then every figure is one SQL query.
+/**
+ * The dashboard (M7). Drains queued traces first so the numbers are current; then every figure is one SQL query.
+ * @param props.searchParams - h: the time window in hours (1, 24 or 168).
+ * @returns The page.
+ */
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ h?: string }> }) {
   const h = (await searchParams).h ?? "24";
   const hours = Number(h in WINDOWS ? h : "24");
@@ -108,6 +111,12 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   );
 }
 
+/**
+ * One headline number.
+ * @param props.v - The value.
+ * @param props.l - Its label.
+ * @returns The tile.
+ */
 function Tile({ v, l }: { v: string; l: string }) {
   return (
     <div className="tile">

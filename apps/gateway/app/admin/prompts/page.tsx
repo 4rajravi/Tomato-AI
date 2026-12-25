@@ -5,8 +5,11 @@ import { addVersion, createPrompt, loadDemo, promote, startEval } from "../actio
 
 export const dynamic = "force-dynamic";
 
-// Prompt registry and evals (M6). A prompt's live version is what callers get
-// when they send {"prompt": {"id": ...}}. Promote changes it instantly, no deploy.
+/**
+ * Prompt registry and evals (M6): versions, promote, add a version, run and read evals.
+ * Promote changes what callers get on their next request, with no deploy.
+ * @returns The page.
+ */
 export default async function Prompts() {
   const rt = getRuntime();
   const [prompts, datasets, runs] = await Promise.all([rt.prompts.list(), rt.evals.listDatasets(), rt.evals.listRuns()]);

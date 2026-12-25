@@ -3,7 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 
-/** Re-renders the page every few seconds, e.g. while an eval run is in progress. */
+/**
+ * Re-renders the page every few seconds, e.g. while an eval run is in progress.
+ * @param props.seconds - How often, default 4.
+ * @returns Nothing visible.
+ */
 export function AutoRefresh({ seconds = 4 }: { seconds?: number }) {
   const router = useRouter();
   useEffect(() => {

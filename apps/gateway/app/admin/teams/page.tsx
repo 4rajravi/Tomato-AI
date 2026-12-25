@@ -4,6 +4,10 @@ import { ago, inrMicro } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Lists teams with their spend, and the New team form.
+ * @returns The page.
+ */
 export default async function Teams() {
   const rt = getRuntime();
   const teams = await rt.store.listTeams();
