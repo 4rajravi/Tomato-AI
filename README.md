@@ -117,13 +117,16 @@ and `x-ratelimit-limit-requests` / `x-ratelimit-remaining-requests` / `x-ratelim
 npm install
 cp .env.example apps/gateway/.env.local   # fill in at least one provider key and ADMIN_PASSWORD
 npm run dev                                # http://localhost:3000
-npm test                                   # 65 unit tests, no network needed
+npm test                                   # 67 unit tests, no network needed
 ```
 
 Without `DATABASE_URL` the app runs Postgres in-process (PGlite, with pgvector),
 and without Redis it keeps counters in memory. Both reset on restart. That is
 fine locally but not on Vercel. The tests use the same in-process Postgres, so
 every SQL query is tested.
+
+Every class and function carries a TSDoc comment (what it does, its
+parameters, what it returns and when it throws), so editors show it on hover.
 
 ### Vercel
 
@@ -194,6 +197,9 @@ the design decisions and reviews every change.
 
 | Date | What AI helped with | What a human decided or checked |
 |---|---|---|
+| 25 Dec 2026 | Streamlined the gateway code (shared helpers for usage, cost and attempt logging; one rupee formatter; removed dead code) and added TSDoc comments to every class and function | Asked for the cleanup and the doc-comment style; merged after review |
+| 22 Dec 2026 | Fixed the trace drain lock (released right after each drain, 2 new tests, 67 total); added the live load-test numbers to this README | Merged; checked live that agent traces appear at once |
+| 21 Dec 2026 | Redesigned the web pages (white, black text, red header and accent, centred layout); admin login accepts a pasted password with stray spaces or quotes | Chose the look over three rounds of feedback (more colour, then plain black-on-white tiles); reported the login bug |
 | 21 Dec 2026 | Guardrails, Postgres layer (Neon + PGlite), semantic cache, prompt registry and evals, trace store and dashboard, admin UI, refund agent, load test, shadow traffic, A/B routing, MCP server, 27 new tests, docs | Scope and order of the remaining features; reviewed the refund rules and cache guards |
 | 21 Dec 2026 | Claude adapter (OpenAI ↔ Messages translation), retries, circuit breaker, chaos header, rate limits, budgets, 21 tests | Paid provider = Claude, Groq on free tier; breaker thresholds |
 | 21 Dec 2026 | Build plan; monorepo, gateway core, provider adapter, router, test hooks, tests, docs | Stack (TypeScript on Vercel), providers, paid credit on one provider, chaos failures count toward the breaker |

@@ -154,7 +154,7 @@ Redis:
 | `cb:{provider}`, `cb:{provider}:w:{window}`, `cb:{provider}:probe` | hashes, lock | Circuit breaker state, 30 s window, half-open probe lock |
 | `cache:x:{team}:{hash}` | string, team TTL | Exact cache layer |
 | `traces` | stream, capped ~50k | Trace queue |
-| `traces:drain:lock` | lock, 15 s | One drainer at a time |
+| `traces:drain:lock` | lock, released after each drain (15 s expiry as a safety net) | One drainer at a time |
 
 ## What breaks first at 10x
 
